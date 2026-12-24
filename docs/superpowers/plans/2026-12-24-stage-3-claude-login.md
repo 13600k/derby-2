@@ -63,6 +63,6 @@ The user has a Claude Pro plan and no other account (2026-12-24). So:
 
 - [x] Real Claude Code with a made-up login against a stand-in for Anthropic. This runs on the Mac, not on hightide: the deployed router has no way to send a login anywhere but to Anthropic. `DERBY2_CLAUDE_CODE=claude go test ./internal/api -run TestRealClaudeCode -v`
 - [x] The deployed router takes its key from `x-derby2-key`, and the old ways still work.
-- [ ] The drills that need the admin password.
+- [x] The drills that need the admin password. They found one fault, in the model page: quick changes could undo each other. Fixed in 03187d0.
 - [ ] The user tries it with the real plan.
 - [x] README.
