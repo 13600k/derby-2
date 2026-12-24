@@ -1,7 +1,12 @@
 package dialect
 
 import (
+	"encoding/json/jsontext"
 	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -35,6 +40,7 @@ type APIError struct {
 	Type        string
 	Code        string
 	Message     string
+	Param       string // the request field at fault, when the provider says
 	RetryAfter  time.Duration
 	ShouldRetry *bool
 	ResetAt     time.Time
@@ -66,7 +72,232 @@ func (e *APIError) HTTPStatus() int {
 	return 400
 }
 
-// Classify reads a provider's failure. Filled in by the failure table.
+// FailOver reports whether another member might succeed where this one failed.
+func (c Class) FailOver() bool {
+	switch c {
+	case RateLimit, Quota, Overloaded, Auth, NotFound, Unreachable, FirstToken, Stalled, Server:
+		return true
+	}
+	return false
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+type errorDetail struct {
+	Reason     string `json:"reason"`
+	RetryDelay string `json:"retryDelay"`
+	Violations []struct {
+		QuotaID string `json:"quotaId"`
+	} `json:"violations"`
+}
+
+type errorBody struct {
+	Type     string         `json:"type"`
+	Code     jsontext.Value `json:"code"` // a word, or the status as a number
+	Status   string         `json:"status"`
+	Message  string         `json:"message"`
+	Param    string         `json:"param"`
+	Details  jsontext.Value `json:"details"`
+	ResetsAt jsontext.Value `json:"resets_at"`
+	Metadata *struct {
+		LimitSource string         `json:"limit_source"`
+		ResetsAt    string         `json:"resets_at"`
+		Reasons     jsontext.Value `json:"reasons"`
+		Flagged     string         `json:"flagged_input"`
+	} `json:"metadata"`
+}
+
+// parseError finds the error inside the shapes providers use.
+func parseError(body []byte) (e errorBody) {
+	raw := jsontext.Value(body)
+	if !raw.IsValid(lenientText) {
+		return e
+	}
+	if raw.Kind() == '[' { // Google wraps streamed errors in an array
+		var list []jsontext.Value
+		if unmarshal(raw, &list) != nil || len(list) == 0 {
+			return e
+		}
+		raw = list[0]
+	}
+	var outer struct {
+		Error    jsontext.Value `json:"error"`
+		Response *struct {
+			Error jsontext.Value `json:"error"`
+		} `json:"response"`
+		Detail jsontext.Value `json:"detail"`
+	}
+	if unmarshal(raw, &outer) != nil {
+		return e
+	}
+	inner := outer.Error
+	if outer.Response != nil && !isNull(outer.Response.Error) {
+		inner = outer.Response.Error
+	}
+	switch {
+	case inner.Kind() == '{':
+		_ = unmarshal(inner, &e)
+	case inner.Kind() == '"':
+		_ = unmarshal(inner, &e.Message)
+	case !isNull(outer.Detail):
+		e.Message = strings.Trim(compact(outer.Detail), `"`)
+	default:
+		_ = unmarshal(raw, &e)
+	}
+	return e
+}
+
+var typeStatus = map[string]int{
+	"overloaded_error": 529, "rate_limit_error": 429, "billing_error": 402, "authentication_error": 401, "permission_error": 403,
+	"not_found_error": 404, "request_too_large": 413, "invalid_request_error": 400, "timeout_error": 504, "api_error": 500,
+	"service_unavailable_error": 503, "server_error": 500, "insufficient_quota": 429,
+}
+
+var codeStatus = map[string]int{
+	"rate_limit_exceeded": 429, "slow_down": 429, "server_is_overloaded": 503, "server_error": 500,
+	"context_length_exceeded": 400, "invalid_prompt": 400, "invalid_api_key": 401, "model_not_found": 404,
+}
+
+var (
+	quotaCodes = []string{
+		"credit_balance_exhausted", "billing_not_active", "insufficient_quota", "billing_hard_limit_reached",
+		"organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+		"organization_usage_limit_exceeded", "spend_limit_reached", "usage_limit_reached",
+		"enforced_spend_limit_reached", "contract_spend_limit_reached",
+		"linked_organization_billing_unavailable", "linked_organization_spend_limit_reached",
+	}
+	policyCodes = []string{
+		"misalignment_policy_violation", "bio_policy", "cyber_policy", "content_policy_violation", "content_filter", "moderation_blocked",
+	}
+	// Account problems that providers report as an ordinary bad request.
+	accountCodes = []string{
+		"organization_on_hold", "claude_code_key_creator_not_member", "cmek_key_disabled", "inference_geo_required",
+		"access_transparency_not_approved", "human_review_exemption_not_approved", "storage_not_approved", "cmek_not_approved",
+	}
+	tooLongText = regexp.MustCompile(`prompt is too long|maximum context length|exceeds? the (available )?context|exceeds the maximum number of tokens|` +
+		`context (window|length|size) (is |was )?(exceeded|limit)|exceeds? (the )?(model's )?(maximum )?context|input is too long|longer than the model's context`)
+	regainText = regexp.MustCompile(`regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC`)
+)
+
+// Classify reads a provider's failure. status is 0 for an error that arrived
+// inside a stream.
 func Classify(f Format, status int, h http.Header, body []byte) *APIError {
-	return &APIError{Class: Server, Status: status, Message: string(body)}
+	w := parseError(body)
+	code := ""
+	if w.Code.Kind() == '"' {
+		_ = unmarshal(w.Code, &code)
+	} else if !isNull(w.Code) && status == 0 {
+		_ = unmarshal(w.Code, &status)
+	}
+	var details []errorDetail
+	switch w.Details.Kind() {
+	case '[':
+		_ = unmarshal(w.Details, &details)
+	case '{':
+		var d struct {
+			ErrorCode string `json:"error_code"`
+		}
+		if unmarshal(w.Details, &d) == nil && d.ErrorCode != "" {
+			code = d.ErrorCode
+		}
+	}
+	if status == 0 {
+		if status = codeStatus[code]; status == 0 {
+			status = typeStatus[w.Type]
+		}
+	}
+
+	e := &APIError{Status: status, Type: w.Type, Code: code, Message: w.Message, Param: w.Param, Raw: slices.Clone(body)}
+	if e.Message == "" {
+		e.Message = "The member answered with status " + strconv.Itoa(status) + " and no explanation."
+	}
+	e.RetryAfter = retryAfter(h)
+	if v := h.Get("x-should-retry"); v != "" {
+		e.ShouldRetry = ptr(v == "true")
+	}
+	perDay, badKey := false, false
+	for _, d := range details {
+		if v, err := time.ParseDuration(d.RetryDelay); err == nil && e.RetryAfter == 0 {
+			e.RetryAfter = max(v, time.Second)
+		}
+		badKey = badKey || d.Reason == "API_KEY_INVALID"
+		for _, v := range d.Violations {
+			perDay = perDay || strings.Contains(v.QuotaID, "PerDay")
+		}
+	}
+	msg := strings.ToLower(w.Message)
+	limit := ""
+	if m := w.Metadata; m != nil {
+		limit = m.LimitSource
+		if at, err := time.Parse(time.RFC3339, m.ResetsAt); err == nil {
+			e.ResetAt = at
+		}
+	}
+	if !isNull(w.ResetsAt) {
+		var at int64
+		if unmarshal(w.ResetsAt, &at) == nil && at > 0 {
+			e.ResetAt = time.Unix(at, 0)
+		}
+	}
+	if m := regainText.FindStringSubmatch(w.Message); m != nil {
+		e.ResetAt, _ = time.Parse("2006-01-02 15:04", m[1]+" "+m[2])
+	}
+	planUsedUp := h.Get("anthropic-ratelimit-unified-status") == "rejected"
+	if at, err := strconv.ParseInt(h.Get("anthropic-ratelimit-unified-reset"), 10, 64); err == nil && planUsedUp {
+		e.ResetAt = time.Unix(at, 0)
+	}
+
+	flagged := w.Metadata != nil && (w.Metadata.Flagged != "" || !isNull(w.Metadata.Reasons))
+	blockedPrompt := code == "invalid_prompt" && (strings.Contains(msg, "policy") || strings.Contains(msg, "flagged") || strings.Contains(msg, "blocked"))
+	aboutReasoning := (strings.Contains(msg, "thinking") || strings.Contains(msg, "thought")) && strings.Contains(msg, "signature") ||
+		strings.Contains(msg, "thinking") && strings.Contains(msg, "cannot be modified")
+
+	switch {
+	case slices.Contains(policyCodes, code) || flagged || blockedPrompt:
+		e.Class = Policy
+	case status != 429 && (code == "context_length_exceeded" || w.Type == "exceed_context_size_error" || status == 413 || tooLongText.MatchString(msg)):
+		e.Class = TooLong
+	case code == "invalid_encrypted_content" || status == 400 && aboutReasoning:
+		e.Class = BadReasoning
+	case limit == "openrouter_in_flight_budget":
+		e.Class = RateLimit
+	case status == 402 || slices.Contains(quotaCodes, code) || slices.Contains(quotaCodes, w.Type) || w.Type == "billing_error" || perDay || planUsedUp ||
+		status == 403 && strings.HasPrefix(limit, "openrouter_") ||
+		strings.Contains(msg, "credit balance is too low") || strings.Contains(msg, "specified api usage limits"):
+		e.Class = Quota
+	case status == 429:
+		e.Class = RateLimit
+	case code == "authorization_check_inconclusive":
+		e.Class = Server
+	case status == 529 || status == 503:
+		e.Class = Overloaded
+	case status == 401 || status == 403 || badKey || slices.Contains(accountCodes, code):
+		e.Class = Auth
+	case status == 404:
+		e.Class = NotFound
+	case status >= 500 || status == 408 || status < 400:
+		e.Class = Server
+	default:
+		e.Class = BadRequest
+	}
+	return e
+}
+
+// retryAfter reads the wait a provider asks for, at least a second if it asks
+// for any.
+func retryAfter(h http.Header) time.Duration {
+	if ms, err := strconv.ParseFloat(h.Get("retry-after-ms"), 64); err == nil && ms > 0 {
+		return time.Duration(ms * float64(time.Millisecond))
+	}
+	v := h.Get("retry-after")
+	if v == "" {
+		return 0
+	}
+	if s, err := strconv.ParseFloat(v, 64); err == nil {
+		return max(time.Duration(min(s, 1e8)*float64(time.Second)), time.Second)
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(time.Until(at), time.Second)
+	}
+	return 0
 }
