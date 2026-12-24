@@ -1,0 +1,62 @@
+# Small servers for the other model types, beside those of compose.testrig.yml.
+# Two of each, so that one can fail. embed-x is a trap: another model whose
+# vectors are just as long, and must never answer for the first.
+#   docker compose -f deploy/compose.yml -f deploy/compose.testrig.yml -f deploy/compose.testrig-media.yml up -d
+# DERBY2_MODELS also holds bge-small-f16.gguf, bge-small-q4.gguf, minilm-q8.gguf,
+# jina-rerank-q8.gguf, tiny-voca.gguf with its mmproj, and whisper-tiny-q8.bin.
+# DERBY2_TOOLS holds whisper.cpp's Linux build, unpacked as "whisper".
+
+x-small: &small
+  image: ghcr.io/ggml-org/llama.cpp:server
+  restart: unless-stopped
+  volumes: ["${DERBY2_MODELS:?set it to the folder with the model files}:/models:ro"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cpus: 2
+  mem_limit: 1g
+
+x-whisper: &whisper
+  <<: *small
+  volumes:
+    - ${DERBY2_MODELS}:/models:ro
+    - ${DERBY2_TOOLS:?set it to the folder with whisper.cpp}/whisper:/whisper:ro
+  entrypoint: [/whisper/whisper-server]
+  environment: {LD_LIBRARY_PATH: /whisper}
+  command: -m /models/whisper-tiny-q8.bin -t 2 -l auto --host 0.0.0.0 --port 8080 --inference-path /v1/audio/transcriptions
+  healthcheck: {test: [CMD, curl, -sf, "http://127.0.0.1:8080/health"], interval: 10s, start_period: 20s}
+
+services:
+  embed-a:
+    <<: *small
+    container_name: derby2-embed-a
+    command: -m /models/bge-small-f16.gguf --embeddings --pooling cls -t 2 --host 0.0.0.0 --port 8080 --alias bge-small
+  embed-b:
+    <<: *small
+    container_name: derby2-embed-b
+    command: -m /models/bge-small-q4.gguf --embeddings --pooling cls -t 2 --host 0.0.0.0 --port 8080 --alias bge-small-q4
+  embed-x:
+    <<: *small
+    container_name: derby2-embed-x
+    command: -m /models/minilm-q8.gguf --embeddings --pooling mean -t 2 --host 0.0.0.0 --port 8080 --alias minilm
+  rerank-a:
+    <<: *small
+    container_name: derby2-rerank-a
+    command: &rerank -m /models/jina-rerank-q8.gguf --reranking -t 2 --host 0.0.0.0 --port 8080 --alias jina-rerank
+  rerank-b:
+    <<: *small
+    container_name: derby2-rerank-b
+    command: *rerank
+  speech-a:
+    <<: *small
+    container_name: derby2-speech-a
+    command: &speech -m /models/tiny-voca.gguf -mm /models/mmproj-tiny-voca.gguf -t 2 --host 0.0.0.0 --port 8080 --alias tiny-voca
+  speech-b:
+    <<: *small
+    container_name: derby2-speech-b
+    command: *speech
+  whisper-a:
+    <<: *whisper
+    container_name: derby2-whisper-a
+  whisper-b:
+    <<: *whisper
+    container_name: derby2-whisper-b
