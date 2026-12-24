@@ -159,6 +159,10 @@ func invalid(msg string) *dialect.APIError {
 
 // body reads a request within limits on size, time and nesting.
 func body(w http.ResponseWriter, r *http.Request) ([]byte, *dialect.APIError) {
+	if r.ContentLength > maxBody { // don't make the agent send it all first
+		w.Header().Set("Connection", "close")
+		return nil, tooLarge()
+	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
 	defer rc.SetReadDeadline(time.Time{})

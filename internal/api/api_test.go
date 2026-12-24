@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -373,6 +374,28 @@ func TestBodies(t *testing.T) {
 	}
 	if res, _ := g.call("POST", "/v1/messages", "x", "Content-Encoding", "br"); res.StatusCode != 415 {
 		t.Fatalf("%d", res.StatusCode)
+	}
+}
+
+// TestDeclaredSizeIsRefusedAtOnce sends only the head of a request that is too
+// large. Waiting for the rest would tie up the agent's connection for nothing.
+func TestDeclaredSizeIsRefusedAtOnce(t *testing.T) {
+	g := newRig(t, dialect.Messages)
+	c, err := net.Dial("tcp", strings.TrimPrefix(g.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	fmt.Fprintf(c, "POST /v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n{", g.key, maxBody+1)
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal("no answer before the body was sent: ", err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	if res.StatusCode != 413 || !strings.Contains(string(b), "request_too_large") {
+		t.Errorf("%d %s", res.StatusCode, b)
 	}
 }
 
