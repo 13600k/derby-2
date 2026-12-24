@@ -137,14 +137,14 @@ func client(h http.Header) string {
 	return strings.TrimSpace(name)
 }
 
-// Identify names the conversation of a request made with key keyID.
-func (x *Index) Identify(h http.Header, keyID string, r *dialect.Request) Identity {
-	start := prefix(keyID, r)
+// Named reads what an agent says about itself. The session is empty when it
+// says nothing.
+func Named(h http.Header, keyID string) Identity {
 	id := Identity{
 		Session: first(h, "x-derby2-session", "x-claude-code-session-id", "session-id", "session_id", "x-session-id", "conversation_id"),
 		Agent:   first(h, "x-derby2-agent", "x-claude-code-agent-id"),
 		Parent:  first(h, "x-derby2-parent", "x-claude-code-parent-agent-id", "x-codex-parent-thread-id"),
-		Client:  client(h), Prefix: start.String(),
+		Client:  client(h),
 	}
 	if id.Agent == "" { // Codex marks a subagent by naming its thread
 		if thread := first(h, "thread-id", "thread_id"); thread != "" && thread != id.Session {
@@ -153,6 +153,15 @@ func (x *Index) Identify(h http.Header, keyID string, r *dialect.Request) Identi
 	}
 	if id.Session != "" {
 		id.Session = digestOf(keyID, id.Session) + "~" + id.Session[:min(len(id.Session), 36)]
+	}
+	return id
+}
+
+// Identify names the conversation of a request made with key keyID.
+func (x *Index) Identify(h http.Header, keyID string, r *dialect.Request) Identity {
+	start := prefix(keyID, r)
+	id := Named(h, keyID)
+	if id.Prefix = start.String(); id.Session != "" {
 		return id
 	}
 	if r.CacheKey != "" && strings.HasPrefix(strings.ToLower(id.Client), "codex") {

@@ -60,9 +60,16 @@ Send your API key as "Authorization: Bearer <key>" or "x-api-key: <key>".
 - POST /v1/responses: OpenAI Responses
 - POST /v1/messages: Anthropic Messages, and /v1/messages/count_tokens
 - POST /v1/chat/completions: OpenAI Chat Completions
-- GET /v1/models: every model with its limits, features, prices and speed
+- POST /v1/embeddings: vectors of texts, as in OpenAI's API
+- POST /v1/rerank: sorts documents by how well they answer a query, as in
+  Cohere's API. Scores can only be compared within one reply
+- POST /v1/audio/transcriptions and /v1/audio/translations: speech to text
+- POST /v1/audio/speech: text to speech
+- POST /v1/images/generations and /v1/images/edits: pictures, always as base64
+- GET /v1/models: every model with its type, limits, features, prices and speed
 
-All three work with every model. Tool calls, images, reasoning and structured
+A model works with the APIs of its type, which "derby2.apis" lists. The first
+three work with every language model. Tool calls, images, reasoning and structured
 output are translated when an endpoint speaks another format. "derby2" in each
 model entry says what all endpoints of the model can do. A value of null means
 it is not known for all of them.
@@ -93,6 +100,8 @@ it is not known for all of them.
   conversation.
 - 400 loop_detected: you repeated the same tool call with the same result. Try
   something else.
+- 400 wrong_api: the model is of another type. The message says where to call it.
+- Audio that ends with a broken connection is incomplete. Send the request again.
 - An error event in a stream: the endpoint broke off. Discard that reply, do not
   run its tool calls, and send the request again.
 `
@@ -110,6 +119,15 @@ func (s *Server) llms(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			var facts []string
+			if e.Type != caps.Language {
+				facts = append(facts, "for "+strings.Join(caps.InfoOf(e.Type).APIs, ", "))
+			}
+			if n := e.Merged.Int("dimensions"); n > 0 {
+				facts = append(facts, fmt.Sprintf("vectors of %d numbers", n))
+			}
+			if v := e.Merged.List("voices"); len(v) > 0 {
+				facts = append(facts, "voices "+strings.Join(v[:min(len(v), 20)], ", "))
+			}
 			if n := e.Merged.Int("context_window"); n > 0 {
 				facts = append(facts, fmt.Sprintf("%d tokens of context", n))
 			}

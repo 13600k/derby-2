@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/13600k/derby-2/internal/guard"
+	"github.com/13600k/derby-2/internal/media"
 	"github.com/13600k/derby-2/internal/route"
 	"github.com/13600k/derby-2/internal/store"
 )
@@ -54,6 +55,7 @@ type Detail struct {
 	Message  string          `json:"message"`
 	WaitedMS int64           `json:"waited_ms"`
 	Loop     *guard.Finding  `json:"loop"`
+	Used     media.Used      `json:"used,omitzero"` // by models that are not language models
 }
 
 // Recorder writes records in the background. A slow or broken database costs

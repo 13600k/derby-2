@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -53,6 +54,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/messages", s.model(dialect.Messages))
 	mux.HandleFunc("POST /v1/messages/count_tokens", s.countTokens)
 	mux.HandleFunc("POST /v1/completions", s.legacy)
+	for _, v := range caps.Services {
+		mux.HandleFunc("POST "+v.Path(), s.other(v))
+	}
+	mux.HandleFunc("POST /v2/rerank", s.other(caps.Reranking)) // where Cohere's SDK looks for it
 	mux.HandleFunc("GET /v1/models", s.models)
 	mux.HandleFunc("GET /v1/models/{id...}", s.oneModel)
 	mux.HandleFunc("GET /v1/responses/{id}", s.storedReply)
@@ -68,7 +73,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, formatOf(r.URL.Path), &dialect.APIError{Class: dialect.BadRequest, Status: 404, Type: "invalid_request_error", Code: "unknown_url",
-			Message: "There is nothing at " + r.Method + " " + r.URL.Path + ". This server offers /v1/responses, /v1/messages, /v1/chat/completions and /v1/models. See /llms.txt."})
+			Message: "There is nothing at " + r.Method + " " + r.URL.Path + ". This server offers " + offered() + ". See /llms.txt."})
 	})
 	return s.safe(mux)
 }
@@ -88,6 +93,14 @@ func (s *Server) safe(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+func offered() string {
+	paths := []string{"/v1/responses", "/v1/messages", "/v1/chat/completions"}
+	for _, v := range caps.Services {
+		paths = append(paths, v.Path())
+	}
+	return strings.Join(paths, ", ") + " and /v1/models"
 }
 
 func formatOf(path string) dialect.Format {
@@ -211,6 +224,9 @@ func body(w http.ResponseWriter, r *http.Request) ([]byte, *dialect.APIError) {
 	}
 	if err != nil {
 		return nil, invalid("The request body could not be read.")
+	}
+	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind == "multipart/form-data" {
+		return b, nil // a sound file is no JSON
 	}
 	if err := dialect.CheckDepth(b, maxDepth); err != nil {
 		return nil, invalid("The request body is nested too deeply.")
@@ -343,6 +359,9 @@ func Describe(cfg *store.Config, m *store.LogicalModel, states map[string]route.
 			continue
 		}
 		set, st := x.Caps(), states[x.ID]
+		if _, known := set.Int("dimensions"); !known && m.Type == caps.Embedding && m.Reference != nil {
+			set.Put("dimensions", m.Reference.Size, caps.Tested) // others are not used
+		}
 		sets = append(sets, caps.Named{Name: ep.Name, Set: set})
 		values := map[string]any{}
 		for k, v := range set {

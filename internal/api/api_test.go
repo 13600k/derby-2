@@ -352,7 +352,7 @@ func TestErrorsFitTheAPI(t *testing.T) {
 		}
 		g.s.Engine.State.Clear("a")
 	}
-	if res, body := g.call("POST", "/v1/embeddings", "{}"); res.StatusCode != 404 || !strings.Contains(body, "/llms.txt") {
+	if res, body := g.call("POST", "/v1/moderations", "{}"); res.StatusCode != 404 || !strings.Contains(body, "/llms.txt") {
 		t.Errorf("%d %s", res.StatusCode, body)
 	}
 }

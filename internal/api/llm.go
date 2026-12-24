@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -29,7 +30,7 @@ type stream struct {
 func (s *stream) Open(i route.Info) {
 	s.info = i
 	h := s.w.Header()
-	h.Set("Content-Type", "text/event-stream")
+	h.Set("Content-Type", cmp.Or(i.Type, "text/event-stream"))
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	describe(h, i)
@@ -115,6 +116,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, f dialect.Format,
 		return fail
 	}
 	rec.Model = m.ID
+	if fail := fits(m, ""); fail != nil {
+		return fail
+	}
 
 	keep := false
 	if f == dialect.Responses {
@@ -258,6 +262,10 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, f, fail)
 		return
 	}
+	if fail := fits(m, ""); fail != nil {
+		s.refuse(w, f, fail)
+		return
+	}
 	n := s.Engine.Count(r.Context(), &route.Job{Config: cfg, Model: m, Format: f, Body: full, Request: req, Header: r.Header, Login: loginOf(r), Query: r.URL.RawQuery, Received: raw})
 	writeJSON(w, 200, encode(map[string]int{"input_tokens": n}))
 }
@@ -291,6 +299,9 @@ func (s *Server) legacy(w http.ResponseWriter, r *http.Request) {
 			return fail
 		}
 		rec.Model = m.ID
+		if fail := fits(m, ""); fail != nil {
+			return fail
+		}
 		release, fail := s.Limiter.Admit(k, "completions")
 		if fail != nil {
 			return fail

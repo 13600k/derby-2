@@ -168,6 +168,7 @@ func serve() error {
 
 	client := upstream.NewClient(version, st.Secret)
 	engine := route.NewEngine(client, upstream.NewFetcher(), dialect.NewSealer(st.Box.Derive("reasoning")))
+	engine.Settle = st.Settle
 	engine.Cache.Most = func() int64 {
 		gb := st.Snapshot().Settings.CacheGB
 		if gb == 0 {

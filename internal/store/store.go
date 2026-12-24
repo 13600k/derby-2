@@ -155,6 +155,26 @@ type Edit struct {
 	secrets map[string]string
 }
 
+// Settle stores what the vectors of an embedding model look like, unless that
+// is known already. It returns the reference that counts.
+func (s *Store) Settle(modelID string, ref *Reference) (*Reference, error) {
+	err := s.Update("router", "set the reference vectors", modelID, func(e *Edit) error {
+		m := e.Model(modelID)
+		if m == nil {
+			return errors.New("the model is gone")
+		}
+		if m.Reference == nil {
+			m.Reference = ref
+		}
+		ref = m.Reference
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ref, nil
+}
+
 // SetSecret stores an endpoint's credential with the change.
 func (e *Edit) SetSecret(endpointID, plain string) {
 	e.secrets[endpointID] = plain

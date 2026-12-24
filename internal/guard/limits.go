@@ -60,6 +60,9 @@ func limited(wait time.Duration, retry bool, format string, a ...any) *dialect.A
 
 // Admit checks a request against its key's limits. When it is let in, release
 // must be called once it is done.
+//
+// Requests without a session, such as those of an indexing job, belong to no
+// conversation. Only the limits of the key itself hold for them.
 func (l *Limiter) Admit(k *store.APIKey, session string) (release func(), err *dialect.APIError) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -83,7 +86,7 @@ func (l *Limiter) Admit(k *store.APIKey, session string) (release func(), err *d
 	if lim.SpendPerTalk > 0 && t.spend >= lim.SpendPerTalk {
 		return nil, limited(0, false, "This session has reached its limit of $%.2f.", lim.SpendPerTalk)
 	}
-	if lim.Conversations > 0 && l.talks[id] == nil || lim.Conversations > 0 && t.running == 0 && now.Sub(t.last) > lull {
+	if session != "" && lim.Conversations > 0 && l.talks[id] == nil || session != "" && lim.Conversations > 0 && t.running == 0 && now.Sub(t.last) > lull {
 		n, soonest := 0, lull
 		for _, o := range l.talks {
 			if o.key == k.ID && (o.running > 0 || now.Sub(o.last) <= lull) {
@@ -109,7 +112,9 @@ func (l *Limiter) Admit(k *store.APIKey, session string) (release func(), err *d
 	t.requests++
 	t.running++
 	t.last = now
-	l.talks[id] = t
+	if session != "" {
+		l.talks[id] = t
+	}
 	if len(l.talks) > 50_000 {
 		for k, o := range l.talks {
 			if o.running == 0 && now.Sub(o.last) > time.Hour {
