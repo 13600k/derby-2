@@ -142,7 +142,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" { // browsers ignore it otherwise, and complain
+			h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		}
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		if !hostAllowed(r.Host, s.Store.Snapshot()) {
 			reply(w, 421, obj{"error": "This server does not answer to the name in the address bar. Open it by its IP address, then add the name under Settings."})

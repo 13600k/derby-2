@@ -206,6 +206,7 @@ summary { cursor: pointer; color: var(--accent); font-weight: 560; font-size: 14
 .pick { display: flex; gap: 9px; align-items: center; cursor: pointer; }
 .pick input { margin: 0; }
 section > .hint { margin-bottom: 10px; }
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 12px; }
 .hint.key { display: flex; gap: 6px; align-items: center; margin: 8px 0 0; }
 .hint.key .icon { color: var(--warn); }
 

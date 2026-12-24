@@ -99,6 +99,7 @@ func TestClassify(t *testing.T) {
 		{"proxy page", Chat, 502, nil, "<html><body><h1>502 Bad Gateway</h1></body></html>", Server, 0},
 		{"token limit is not length", Chat, 429, nil, oai("tokens", "rate_limit_exceeded", "Request too large for gpt on tokens per min. Limit 30000, maximum context length n/a"), RateLimit, 0},
 		{"empty", Chat, 500, nil, "", Server, 0},
+		{"llama.cpp without images", Chat, 500, nil, `{"error":{"code":500,"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj","type":"server_error"}}`, BadRequest, 0},
 
 		{"retry negative", Chat, 429, head("retry-after", "-5"), "{}", RateLimit, time.Second},
 		{"retry week", Chat, 429, head("retry-after", "604800"), "{}", RateLimit, 7 * 24 * time.Hour},

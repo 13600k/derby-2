@@ -135,8 +135,7 @@ function Log({ filter }: { filter: Record<string, string> }) {
 }
 
 function Sessions() {
-  const { state, silks } = useShared();
-  void silks;
+  const { state } = useShared();
   const { data, error } = useQuery({ queryKey: ['requests', 'sessions'], queryFn: get<{ sessions: Session[] }>('/sessions') });
   if (error) return <Problem>{error.message}</Problem>;
   if (!data) return null;

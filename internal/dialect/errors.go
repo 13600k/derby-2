@@ -184,6 +184,8 @@ var (
 	regainText = regexp.MustCompile(`regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC`)
 )
 
+var refusedFeature = regexp.MustCompile(`\b(?:is|are) not supported\b|\bdoes not support\b`)
+
 // Classify reads a provider's failure. status is 0 for an error that arrived
 // inside a stream.
 func Classify(f Format, status int, h http.Header, body []byte) *APIError {
@@ -260,6 +262,8 @@ func Classify(f Format, status int, h http.Header, body []byte) *APIError {
 	switch {
 	case slices.Contains(policyCodes, code) || flagged || blockedPrompt:
 		e.Class = Policy
+	case status >= 500 && refusedFeature.MatchString(msg): // llama.cpp says this with a 500
+		e.Class, e.Status = BadRequest, 400
 	case status != 429 && (code == "context_length_exceeded" || w.Type == "exceed_context_size_error" || status == 413 || tooLongText.MatchString(msg)):
 		e.Class = TooLong
 	case code == "invalid_encrypted_content" || status == 400 && aboutReasoning:

@@ -169,8 +169,8 @@ const None = () => <span className="faint">none yet</span>;
 
 /** The capability table: what is advertised, and which member sets each limit. */
 function Told({ model }: { model: Model }) {
-  const { state, silks } = useShared();
-  void silks;
+  const { state } = useShared();
+  const { busy, error, run } = useAction();
   const [out, setOut] = useState<string[]>([]);
   const [all, setAll] = useState(false);
   const leave = out.filter((x) => model.members.some((m) => m.id === x));
@@ -181,10 +181,14 @@ function Told({ model }: { model: Model }) {
   const main = ['context_window', 'max_output_tokens', 'input_modalities', 'tools', 'parallel_tool_calls', 'structured_output', 'reasoning', 'reasoning_efforts', 'prompt_cache', 'price_input', 'price_output'];
   const rows = state.fields.filter((f) => (all || main.includes(f.key)) && (all || now.values[f.key] !== undefined || model.members.some((m) => facts.get(m.id)![f.key])));
   let group = '';
+  const untested = model.members.filter((m) => m.enabled && facts.get(m.id)!.tools === undefined);
   return (
     <section>
       <div className="heading"><h2>What agents are told</h2><Button kind="quiet" onClick={() => setAll(!all)}>{all ? 'Show the main ones' : `Show all ${state.fields.length}`}</Button></div>
       <p className="hint">Only what holds for every member is advertised. Untick a member to see what would change without it. Nothing is saved.</p>
+      {untested.length > 0 && <p className="ask"><span>{busy ? 'Testing. Small servers can take a minute.' : `Not known yet whether ${untested.map(name).join(', ')} can call tools or reason.`}</span>
+        <Button busy={busy} onClick={() => run(() => Promise.all(untested.map((m) => call<{ works: boolean; problem?: string }>('POST', `/members/${m.id}/test`))).then((l) => { const bad = l.find((r) => !r.works); if (bad) throw new Error(bad.problem); }))}>{untested.length === 1 ? 'Test it' : 'Test them'}</Button></p>}
+      <Problem>{error}</Problem>
       <div className="scroll"><table className="caps">
         <thead><tr><th scope="col">Capability</th><th scope="col" className={leave.length ? 'told trial' : 'told'}>{leave.length ? 'Would advertise' : 'Advertised'}</th>
           {model.members.map((m) => {
