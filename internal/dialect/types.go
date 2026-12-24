@@ -69,6 +69,9 @@ type Request struct {
 	PreviousID string
 	CacheKey   string
 	User       string
+
+	// Unmapped names settings and content the internal format has no place for.
+	Unmapped []string
 }
 
 type Turn struct {
@@ -110,10 +113,11 @@ type Media struct {
 }
 
 type ToolCall struct {
-	ID       string
-	Name     string
-	Args     string // JSON object, or free text when Freeform
-	Freeform bool
+	ID        string
+	Namespace string
+	Name      string
+	Args      string // JSON object, or free text when Freeform
+	Freeform  bool
 	// Signature is a provider's opaque token bound to this call (Gemini).
 	Signature string
 }
@@ -149,18 +153,22 @@ type Tool struct {
 }
 
 type ToolChoice struct {
-	Mode string // "", auto, none, required, tool
-	Name string
+	Mode      string // "", auto, none, required, tool
+	Name      string
+	Namespace string
 }
 
 type Reasoning struct {
-	Effort string // "", minimal, low, medium, high, xhigh, max
+	Effort string // "", none, minimal, low, medium, high, xhigh, max
 	Budget int
+	Auto   bool // the model decides how much
 	Off    bool
 	Show   bool // the agent wants readable reasoning
 }
 
-func (r Reasoning) Wanted() bool { return !r.Off && (r.Effort != "" || r.Budget > 0) }
+func (r Reasoning) Wanted() bool {
+	return !r.Off && r.Effort != "none" && (r.Effort != "" || r.Budget > 0 || r.Auto || r.Show)
+}
 
 type OutputSpec struct {
 	Name   string
@@ -181,6 +189,7 @@ const (
 	EvStop
 	EvError
 	EvPing
+	EvOther // output the internal format has no place for, such as a hosted search
 )
 
 type Event struct {
@@ -198,7 +207,7 @@ type Event struct {
 // Progress reports whether the event proves the model is producing output.
 func (e Event) Progress() bool {
 	switch e.Kind {
-	case EvDelta, EvSignature, EvBlockStart, EvBlockStop, EvStop:
+	case EvDelta, EvSignature, EvBlockStart, EvBlockStop, EvStop, EvOther:
 		return true
 	}
 	return false
@@ -213,6 +222,8 @@ const (
 	StopSequence StopReason = "sequence"
 	StopRefusal  StopReason = "refusal"
 	StopPause    StopReason = "pause"
+	StopContext  StopReason = "context" // the context window is full
+	StopSchema   StopReason = "schema"  // output broke the required schema; discard it
 )
 
 type Stop struct {

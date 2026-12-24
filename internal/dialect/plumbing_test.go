@@ -85,3 +85,19 @@ func TestSSEReader(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// JavaScript agents cut strings in the middle of an emoji, which leaves half of
+// a surrogate pair. That must neither fail nor change on the way through.
+func TestBrokenTextPassesThrough(t *testing.T) {
+	in := `{"model":"a","x":"cut \ud83d here"}`
+	got, err := ReplaceModel([]byte(in), "b")
+	if err != nil || string(got) != `{"model":"b","x":"cut \ud83d here"}` {
+		t.Fatalf("got %s err %v", got, err)
+	}
+	var v struct {
+		X string `json:"x"`
+	}
+	if err := unmarshal([]byte(in), &v); err != nil || v.X != "cut \ufffd here" {
+		t.Fatalf("got %q err %v", v.X, err)
+	}
+}

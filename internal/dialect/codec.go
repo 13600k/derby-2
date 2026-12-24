@@ -1,0 +1,207 @@
+package dialect
+
+import (
+	"encoding/json/jsontext"
+	"fmt"
+	"strings"
+)
+
+// Codec converts one wire format to and from the internal format.
+type Codec interface {
+	Format() Format
+
+	DecodeRequest(body []byte) (*Request, error)
+	// EncodeRequest returns the body and the names of optional settings it had
+	// to leave out. It returns *Unsupported when the member lacks something the
+	// request depends on.
+	EncodeRequest(r *Request, o EncodeOptions) (body []byte, dropped []string, err error)
+
+	NewDecoder() StreamDecoder
+	NewEncoder(m ReplyMeta) StreamEncoder
+	// NewAggregator rebuilds the provider's own non-streamed reply from its
+	// stream, keeping fields this router does not know.
+	NewAggregator() Aggregator
+
+	EncodeResponse(r *Response, m ReplyMeta) []byte
+	EncodeError(e *APIError) []byte
+	// EncodeStreamError ends a stream that was being passed through. seq is the
+	// next sequence number, for formats that have one.
+	EncodeStreamError(e *APIError, m ReplyMeta, seq int) []byte
+
+	// StripReasoning removes reasoning whose opaque token keep rejects.
+	StripReasoning(body []byte, keep func(opaque string) bool) ([]byte, error)
+}
+
+type StreamDecoder interface {
+	Decode(SSE) ([]Event, error)
+	// End is called when the stream closes. It returns the stop event if the
+	// member finished without its usual last message, or nothing if it was cut.
+	End() []Event
+}
+
+type StreamEncoder interface{ Encode(Event) []byte }
+
+type Aggregator interface {
+	Add(SSE) error
+	Result() ([]byte, error)
+}
+
+// EncodeOptions describes the member a request is being encoded for.
+type EncodeOptions struct {
+	Model string
+	// Accepts reports false for settings the member is known to reject. Nil
+	// accepts everything.
+	Accepts   func(setting string) bool
+	MaxOutput int // the member's output limit, 0 if unknown
+	Origin    Origin
+	Sealer    *Sealer
+	// CallSignature returns the provider token that belongs to a tool call, for
+	// providers whose tokens the agent's format has no place for.
+	CallSignature func(callID string) string
+	DropReasoning bool
+}
+
+func (o EncodeOptions) accepts(s string) bool { return o.Accepts == nil || o.Accepts(s) }
+
+// reasoning returns the provider's own text and token for a thinking block, or
+// false when the member could not use it.
+func (o EncodeOptions) reasoning(r *Request, target Format, t *Thinking) (text, token string, redacted, ok bool) {
+	if o.DropReasoning {
+		return "", "", false, false
+	}
+	if Sealed(t.Opaque) {
+		if o.Sealer == nil {
+			return "", "", false, false
+		}
+		s, err := o.Sealer.Open(t.Opaque)
+		if err != nil || s.Origin != o.Origin {
+			return "", "", false, false
+		}
+		return s.Text, s.Token, s.Redacted, true
+	}
+	if r.Format == target {
+		return t.Text, t.Opaque, t.Redacted, true
+	}
+	return "", "", false, false
+}
+
+// ReplyMeta describes the reply being written to the agent.
+type ReplyMeta struct {
+	ID      string
+	Model   string
+	Created int64
+	Request *Request
+	Origin  Origin
+	Sealer  *Sealer
+}
+
+// Unsupported means a member cannot serve this request at all.
+type Unsupported struct{ Feature string }
+
+func (u *Unsupported) Error() string { return "not supported by this member: " + u.Feature }
+
+// For returns the codec of a format.
+func For(f Format) Codec {
+	switch f {
+	case Messages:
+		return messagesCodec{}
+	}
+	return nil
+}
+
+type obj = map[string]any
+
+// drops collects names of settings left out, without repeats.
+type drops []string
+
+func (d *drops) add(name string) {
+	for _, x := range *d {
+		if x == name {
+			return
+		}
+	}
+	*d = append(*d, name)
+}
+
+func badRequest(format string, a ...any) *APIError {
+	return &APIError{Class: BadRequest, Status: 400, Type: "invalid_request_error", Message: fmt.Sprintf(format, a...)}
+}
+
+func badJSON(err error) *APIError {
+	return badRequest("The request body is not valid: %s", strings.TrimPrefix(err.Error(), "json: "))
+}
+
+// argsObject returns tool arguments as a JSON object. Text that is not an
+// object is wrapped, so that history with a broken call can still be sent.
+func argsObject(args string) jsontext.Value {
+	v := jsontext.Value(ValidArgs(args))
+	if v.Kind() == '{' && v.IsValid(lenientText) {
+		v = v.Clone()
+		if v.Compact(lenientText) == nil {
+			return v
+		}
+	}
+	return marshal(obj{"input": args})
+}
+
+func compact(v jsontext.Value) string {
+	c := v.Clone()
+	if c.Compact(lenientText) != nil {
+		return string(v)
+	}
+	return string(c)
+}
+
+func isNull(v jsontext.Value) bool { return len(v) == 0 || v.Kind() == 'n' }
+
+// dataURL splits a data: URL into its type and base64 data.
+func dataURL(u string) (mime, data string, ok bool) {
+	rest, found := strings.CutPrefix(u, "data:")
+	if !found {
+		return "", "", false
+	}
+	head, data, found := strings.Cut(rest, ",")
+	mime, isBase64 := strings.CutSuffix(head, ";base64")
+	if !found || !isBase64 {
+		return "", "", false
+	}
+	mime, _, _ = strings.Cut(mime, ";")
+	return mime, data, true
+}
+
+func (m *Media) dataURL() string {
+	if m.Data == "" {
+		return m.URL
+	}
+	return "data:" + m.MIME + ";base64," + m.Data
+}
+
+// addTurn appends blocks, joining consecutive turns of the same role.
+func (r *Request) addTurn(role Role, blocks ...Block) {
+	if len(blocks) == 0 {
+		return
+	}
+	if n := len(r.Turns); n > 0 && r.Turns[n-1].Role == role {
+		r.Turns[n-1].Blocks = append(r.Turns[n-1].Blocks, blocks...)
+		return
+	}
+	r.Turns = append(r.Turns, Turn{Role: role, Blocks: blocks})
+}
+
+// resultsFirst moves tool results ahead of other content, as providers require.
+func resultsFirst(blocks []Block) []Block {
+	out := make([]Block, 0, len(blocks))
+	for _, b := range blocks {
+		if b.Kind == KindToolResult {
+			out = append(out, b)
+		}
+	}
+	for _, b := range blocks {
+		if b.Kind != KindToolResult {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+const jsonOnlyHint = "Reply with a single JSON object and nothing else."

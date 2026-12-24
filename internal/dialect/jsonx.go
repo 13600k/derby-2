@@ -11,6 +11,10 @@ import (
 
 var errNotObject = errors.New("body must be a JSON object")
 
+// lenientText accepts half surrogate pairs, which agents written in JavaScript
+// produce when they cut a string in the middle of an emoji.
+var lenientText = jsontext.AllowInvalidUTF8(true)
+
 // CheckDepth rejects JSON nested deeper than max, before any real parsing.
 func CheckDepth(body []byte, max int) error {
 	depth, inString, escaped := 0, false, false
@@ -47,7 +51,7 @@ type member struct {
 
 // members lists the top-level keys of an object with their byte positions.
 func members(body []byte) ([]member, int, error) {
-	dec := jsontext.NewDecoder(bytes.NewReader(body))
+	dec := jsontext.NewDecoder(bytes.NewReader(body), lenientText)
 	tok, err := dec.ReadToken()
 	if err != nil {
 		return nil, 0, err
@@ -167,11 +171,11 @@ func ReplaceModel(body []byte, model string) ([]byte, error) {
 }
 
 // unmarshal is the one place that decodes wire JSON.
-func unmarshal(data []byte, v any) error { return json.Unmarshal(data, v) }
+func unmarshal(data []byte, v any) error { return json.Unmarshal(data, v, lenientText) }
 
 // marshal is deterministic: the same value always gives the same bytes.
 func marshal(v any) []byte {
-	b, err := json.Marshal(v, json.Deterministic(true))
+	b, err := json.Marshal(v, json.Deterministic(true), lenientText)
 	if err != nil {
 		panic("dialect: encoding own types: " + err.Error())
 	}
