@@ -114,6 +114,31 @@ func (c *Client) Open(ctx context.Context, call Call) (*Stream, *dialect.APIErro
 	return nil, c.failure(call.Endpoint, call.Format, res)
 }
 
+// Post sends a body to a path of an endpoint and returns the reply as it comes.
+func (c *Client) Post(ctx context.Context, e *store.Endpoint, f dialect.Format, path string, body []byte, agent http.Header) (*Stream, *dialect.APIError) {
+	ctx = context.WithValue(ctx, connectKey{}, 5*time.Second)
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(e.BaseURL, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, &dialect.APIError{Class: dialect.Unreachable, Message: "The endpoint's address is not valid."}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for _, h := range passed[f] {
+		for _, v := range agent.Values(h) {
+			req.Header.Add(h, v)
+		}
+	}
+	c.sign(req, e, f, c.secret(e.ID))
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, unreachable(ctx, err)
+	}
+	if res.StatusCode != 200 {
+		defer res.Body.Close()
+		return nil, c.failure(e, f, res)
+	}
+	return &Stream{Header: res.Header, Body: res.Body}, nil
+}
+
 func (c *Client) failure(e *store.Endpoint, f dialect.Format, res *http.Response) *dialect.APIError {
 	body, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBody))
 	body = redact(body, c.secret(e.ID))

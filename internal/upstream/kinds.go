@@ -130,6 +130,8 @@ func Learn(f dialect.Format, e *dialect.APIError, sent string) []string {
 		return []string{"thinking.disabled"}
 	case about("role") && about("system") && about("unexpected role", "not supported", "not allowed"):
 		return []string{"messages.system"}
+	case e.Param == "include" || about("encrypted content"):
+		return []string{"include.reasoning"}
 	case about("prefill", "must end with a user message"):
 		return []string{"prefill"}
 	}

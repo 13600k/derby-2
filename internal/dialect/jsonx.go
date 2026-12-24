@@ -181,3 +181,12 @@ func marshal(v any) []byte {
 	}
 	return b
 }
+
+// ModelOf reads only the model name of a request.
+func ModelOf(body []byte) (string, error) {
+	var v struct {
+		Model string `json:"model"`
+	}
+	err := unmarshal(body, &v)
+	return v.Model, err
+}

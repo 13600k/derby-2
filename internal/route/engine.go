@@ -107,7 +107,8 @@ const (
 	unsupported = "unsupported_feature" // the router's own code, no provider uses it
 )
 
-// Serve carries a request to a member and its reply back. For a streamed
+// Serve carries a request to a member and its reply back. Cancelling ctx with an
+// *APIError as its cause ends the reply with that error. For a streamed
 // request it writes to the sink, except for an error before anything was sent,
 // which it returns for the caller to write.
 func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
@@ -197,6 +198,9 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 		if !rested {
 			skip[c.m.ID] = true
 		}
+	}
+	if why, ok := context.Cause(ctx).(*dialect.APIError); ok && res.Gone {
+		res.Gone, res.Err = false, why // the router ended it, not the agent
 	}
 	if res.Err == nil && res.Reply == nil && !res.Gone {
 		res.Err = e.State.exhausted(j, all, last)

@@ -58,7 +58,12 @@ func (e *APIError) HTTPStatus() int {
 		return 503
 	case Denied:
 		return 401
-	case TooLong, Loop:
+	case TooLong:
+		if e.Status == 413 {
+			return 413
+		}
+		return 400
+	case Loop:
 		return 400
 	case Quota, Auth, Unreachable, Server, Stalled, FirstToken:
 		if e.Status >= 500 {
