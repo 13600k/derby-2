@@ -317,3 +317,58 @@ func TestRealLlamaProps(t *testing.T) {
 		}
 	}
 }
+
+// The login of Claude Code goes to Anthropic, whatever an endpoint's settings
+// say, and the router can't do anything of its own with it.
+func TestLoginGoesNowhereElse(t *testing.T) {
+	wrong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Errorf("%s got %v", r.URL, r.Header) }))
+	defer wrong.Close()
+	fake := fakellm.New(fakellm.Options{})
+	right := httptest.NewServer(fake)
+	defer right.Close()
+	c := client("")
+	if c.Anthropic != "https://api.anthropic.com/v1" {
+		t.Fatal(c.Anthropic)
+	}
+	c.Anthropic = right.URL + "/v1"
+	e := &store.Endpoint{ID: "e", Kind: store.ClaudeCode, BaseURL: wrong.URL + "/v1", Auth: store.AgentLogin, Formats: []dialect.Format{dialect.Messages}}
+	mem := &store.Member{Model: "ok"}
+	if _, fail := c.Open(t.Context(), Call{Endpoint: e, Format: dialect.Messages, Body: []byte(`{"model":"ok","stream":true}`)}); fail == nil || fail.Class != dialect.Auth {
+		t.Errorf("a call without a login: %+v", fail)
+	}
+	if fail := c.Check(t.Context(), e, mem); fail == nil {
+		t.Error("the router tested a plan by itself")
+	}
+	if _, _, fail := c.Probe(t.Context(), e, mem); fail == nil {
+		t.Error("the router probed a plan by itself")
+	}
+	if _, err := c.Models(t.Context(), e, ""); err == nil {
+		t.Error("the router asked a plan for its models")
+	}
+	if n := len(fake.Requests()); n != 0 {
+		t.Fatalf("%d requests went out", n)
+	}
+	s, fail := c.Open(t.Context(), Call{Endpoint: e, Format: dialect.Messages, Body: []byte(`{"model":"ok","stream":true}`), Login: "sk-ant-oat01-x"})
+	if fail != nil {
+		t.Fatal(fail)
+	}
+	s.Body.Close()
+	if k := kindForHost("https://api.anthropic.com"); k == nil || k.ID != "anthropic" {
+		t.Errorf("a pasted address is taken for a plan: %+v", k)
+	}
+}
+
+func TestFactsOfAPlan(t *testing.T) {
+	d := &caps.Directory{Providers: map[string]map[string]caps.Set{"anthropic": {"claude-x": {}}}}
+	d.Providers["anthropic"]["claude-x"].Put("price_input", 3, caps.Catalog)
+	d.Providers["anthropic"]["claude-x"].Put("context_window", 200000, caps.Catalog)
+	s := Facts(d, store.ClaudeCode, "claude-x")
+	price, ok := s.Num("price_input")
+	window, _ := s.Int("context_window")
+	if cached, _ := s.Bool("prompt_cache"); !ok || price != 0 || window != 200000 || !cached {
+		t.Errorf("%v", s)
+	}
+	if price, _ := d.Providers["anthropic"]["claude-x"].Num("price_input"); price != 3 {
+		t.Error("the shared list was changed")
+	}
+}

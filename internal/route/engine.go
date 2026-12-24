@@ -2,6 +2,7 @@ package route
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -54,6 +55,7 @@ type Info struct {
 	Dropped  []string
 	// Shortened is how many turns were replaced by a summary.
 	Shortened int
+	Header    http.Header // what Anthropic said about a Claude plan
 }
 
 // Sink receives a streamed reply.
@@ -75,6 +77,12 @@ type Job struct {
 	Identity session.Identity
 	Sink     Sink // needed when Request.Stream is set
 	Keep     bool // also return the whole reply of a streamed request
+
+	// Login is Claude Code's own, and only a Claude plan gets it. It is not
+	// kept, logged or shown anywhere.
+	Login    string
+	Query    string // of the request's address, for a Claude plan
+	Received []byte // the request as it came, if the router has changed Body
 
 	chars    int
 	hour     bool // the agent asked for a one-hour cache
@@ -111,8 +119,11 @@ type Result struct {
 	Attempts []Attempt
 	Info     Info
 	// Raw means Err.Raw is written in the agent's own format.
-	Raw  bool
-	Cost float64 // of every attempt
+	Raw bool
+	// Direct means Err is Anthropic's answer to Claude Code's own login, which
+	// has to hear it unchanged.
+	Direct bool
+	Cost   float64 // of every attempt
 	// Extra is the number of tokens spent on summaries.
 	Extra int
 	// Estimated means a reply ended early and its tokens were counted from the
@@ -147,7 +158,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 	hold := began.Add(time.Duration(j.Model.HoldSeconds) * time.Second)
 	defer e.State.leave(j)
 	skip := map[string]bool{}
-	var last, refusal *dialect.APIError // refusal: a complaint about the request itself
+	var last, refusal, plan *dialect.APIError // refusal: a complaint about the request itself; plan: what a Claude plan answered
 	top := j.advertised()
 	whole := top > 0 // rather wait a moment than shorten the conversation
 	var heir *candidate
@@ -176,20 +187,23 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 					whole = false
 					continue
 				}
-				if res.Err = refusal; refusal == nil {
-					res.Err = e.State.exhausted(j, all, last)
+				if c = e.State.insist(all, skip); c == nil {
+					if res.Err = cmp.Or(refusal, plan); res.Err == nil {
+						res.Err = e.State.exhausted(j, all, last)
+					}
+					break
 				}
-				break
+			} else {
+				from := time.Now()
+				changed := e.State.join(j, all, not)
+				alive := e.hold(ctx, w, at, changed)
+				res.Waited += time.Since(from)
+				if !alive {
+					res.Gone = true
+					break
+				}
+				continue
 			}
-			from := time.Now()
-			changed := e.State.join(j, all, not)
-			alive := e.hold(ctx, w, at, changed)
-			res.Waited += time.Since(from)
-			if !alive {
-				res.Gone = true
-				break
-			}
-			continue
 		}
 		tries++
 		var err *dialect.APIError
@@ -211,6 +225,9 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 			e.State.settle(j, c)
 			break
 		}
+		if c.login != "" && len(err.Raw) > 0 {
+			plan = err
+		}
 		if last = err; res.Opened && w.committed {
 			skip[c.m.ID] = true
 			if heir = e.heir(ctx, j, all, skip); heir != nil {
@@ -221,7 +238,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 			}
 			break
 		}
-		if err.Class == dialect.Policy {
+		if err.Class == dialect.Policy || res.Err != nil {
 			res.Err = err
 			break
 		}
@@ -248,7 +265,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 			refusal, whole, again = err, top > 0, !skip[c.m.ID]
 		case err.Class.FailOver():
 			e.State.mu.Lock()
-			again = e.State.resting(c.e, c.m) != nil // once its rest is over
+			again = c.login == "" && e.State.resting(c) != nil // once its rest is over
 			e.State.mu.Unlock()
 		case err.Code == unsupported:
 			if refusal == nil {
@@ -284,6 +301,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 	if res.Err != nil && res.Opened && !w.ended {
 		w.fail(res.Err)
 	}
+	res.Direct = res.Err != nil && res.Err == plan
 	return res
 }
 
@@ -311,8 +329,12 @@ func nobody(j *Job, lacking map[string]string) *dialect.APIError {
 		what = append(what, v)
 	}
 	slices.Sort(what)
+	if what = slices.Compact(what); len(what) == 1 && what[0] == claudeOnly {
+		return &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Code: "claude_code_only",
+			Message: "The model \"" + j.Model.ID + "\" is served by a Claude plan alone, which only Claude Code may use, with its own login. In Claude Code, put the router's key in ANTHROPIC_CUSTOM_HEADERS as \"x-derby2-key: <key>\", leave ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY unset, and sign in with /login."}
+	}
 	return &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Code: unsupported,
-		Message: "No member of \"" + j.Model.ID + "\" supports what this request needs: " + strings.Join(slices.Compact(what), ", ") + "."}
+		Message: "No member of \"" + j.Model.ID + "\" supports what this request needs: " + strings.Join(what, ", ") + "."}
 }
 
 // hold waits until a member may be free, and keeps the agent on the line.
@@ -419,12 +441,12 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			}
 			w.res.Cost += cost(c.caps, used)
 			w.res.Estimated = c.heir
-			e.State.Succeed(c.e, c.m, Outcome{Started: clock, First: x.first, Total: time.Since(start), Usage: w.res.Reply.Usage, Chars: size})
+			e.State.Succeed(c, Outcome{Started: clock, First: x.first, Total: time.Since(start), Usage: w.res.Reply.Usage, Chars: size})
 			return nil, false
 		}
 		x.partial()
-		if fail.Class.FailOver() {
-			e.State.Fail(c.e, c.m, fail, clock)
+		if fail.Class.FailOver() && e.State.Fail(c, fail, clock) {
+			w.res.Err = fail
 		}
 		if w.committed {
 			if !c.heir {
@@ -440,7 +462,7 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			c.plain = true
 			continue
 		}
-		if e.State.Learn(c.e, c.m, c.format, upstream.Learn(c.format, fail, j.Request.Reasoning.Effort)) {
+		if c.login == "" && e.State.Learn(c.e, c.m, c.format, upstream.Learn(c.format, fail, j.Request.Reasoning.Effort)) {
 			continue
 		}
 		return fail, false
@@ -467,7 +489,7 @@ func (e *Engine) sit(ctx context.Context, j *Job, c *candidate, w *writer) (seat
 		defer e.State.mu.Unlock()
 		for i := range j.Model.Members {
 			if m := &j.Model.Members[i]; m.EndpointID == id {
-				if h := e.State.resting(from, m); h != nil && lost(h.Class) {
+				if h := e.State.resting(&candidate{e: from, m: m}); h != nil && lost(h.Class) {
 					return nil
 				}
 			}
@@ -658,7 +680,7 @@ func (x *exchange) run(ctx context.Context) (fail *dialect.APIError, gone bool) 
 
 	open := make(chan opened, 1)
 	go func() {
-		s, err := x.e.Client.Open(ctx, upstream.Call{Endpoint: x.c.e, Model: x.c.m.Model, Format: x.c.format, Body: x.p.body, Header: x.j.Header, Connect: seconds(t.Connect)})
+		s, err := x.e.Client.Open(ctx, upstream.Call{Endpoint: x.c.e, Model: x.c.m.Model, Format: x.c.format, Body: x.p.body, Header: x.j.Header, Connect: seconds(t.Connect), Login: x.j.Login, Query: x.j.Query})
 		open <- opened{s, err}
 	}()
 	chunks := make(chan chunk)
@@ -677,6 +699,9 @@ func (x *exchange) run(ctx context.Context) (fail *dialect.APIError, gone bool) 
 					return nil, true
 				}
 				return o.err, false
+			}
+			if x.c.login != "" {
+				x.w.info.Header = o.s.Header
 			}
 			go read(ctx, o.s.Body, chunks)
 		case <-timer.C:
@@ -906,7 +931,7 @@ func (e *Engine) Watch(ctx context.Context, config func() *store.Config, every t
 					defer e.State.tested(c)
 					defer func() {
 						if v := recover(); v != nil {
-							e.State.Fail(c.e, c.m, unreadable(c.e.Name, v), e.State.now())
+							e.State.Fail(&c, unreadable(c.e.Name, v), e.State.now())
 						}
 					}()
 					ctx, cancel := context.WithTimeout(ctx, seconds(c.m.Timers.OrDefault().FirstToken))
@@ -915,10 +940,10 @@ func (e *Engine) Watch(ctx context.Context, config func() *store.Config, every t
 					err := e.Client.Check(ctx, c.e, c.m)
 					switch {
 					case err == nil || !err.Class.FailOver(): // a complaint about the test itself still proves it is up
-						e.State.Succeed(c.e, c.m, Outcome{Started: start})
+						e.State.Succeed(&c, Outcome{Started: start})
 					case ctx.Err() == context.Canceled:
 					default:
-						e.State.Fail(c.e, c.m, err, start)
+						e.State.Fail(&c, err, start)
 					}
 				}()
 			}

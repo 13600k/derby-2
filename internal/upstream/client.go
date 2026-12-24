@@ -23,6 +23,9 @@ type Client struct {
 	http    *http.Client
 	secret  func(endpointID string) string
 	version string
+	// Anthropic is the only address that gets the login of Claude Code. Tests
+	// put a server of their own here.
+	Anthropic string
 }
 
 type connectKey struct{}
@@ -41,7 +44,7 @@ func NewClient(version string, secret func(endpointID string) string) *Client {
 		TLSHandshakeTimeout: 10 * time.Second, DisableCompression: true, MaxResponseHeaderBytes: 1 << 20,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
-	return &Client{version: version, secret: secret, http: &http.Client{
+	return &Client{version: version, secret: secret, Anthropic: store.ClaudeCodeURL, http: &http.Client{
 		Transport: t,
 		// Following a redirect could hand the credential to another host.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -54,9 +57,12 @@ type Call struct {
 	Model    string
 	Format   dialect.Format
 	Body     []byte
-	// Header holds the agent's headers. Only a short list is passed on.
+	// Header holds the agent's headers. Only some are passed on.
 	Header  http.Header
 	Connect time.Duration
+	// Login is the agent's own, for a Claude plan. Other endpoints never get it.
+	Login string
+	Query string // of the agent's request, also only for a Claude plan
 }
 
 // Stream is a reply that has started.
@@ -65,10 +71,82 @@ type Stream struct {
 	Body   io.ReadCloser
 }
 
-// Headers of the agent that a member of the same format gets to see.
-var passed = map[dialect.Format][]string{
-	dialect.Messages:  {"anthropic-version", "anthropic-beta"},
-	dialect.Responses: {"openai-beta"},
+// Headers of the agent that a member of the same format gets to see. Anthropic
+// adds new ones to its API and asks gateways not to filter them.
+var passed = map[dialect.Format]string{dialect.Messages: "anthropic-", dialect.Responses: "openai-beta"}
+
+// With its own login, Claude Code also tells Anthropic about itself. Anything
+// else may come from a proxy on the way, and is nobody's business there.
+var (
+	aboutClaude = []string{"anthropic-", "x-anthropic-", "x-claude-", "x-stainless-"}
+	alsoClaude  = []string{"Accept", "User-Agent", "X-App", "X-Client-Request-Id"}
+	fromClaude  = []string{"Retry-After", "X-Should-Retry", "Request-Id"} // in replies, beside anthropic-*
+)
+
+func startsWith(name string, with ...string) bool {
+	return slices.ContainsFunc(with, func(p string) bool { return len(name) >= len(p) && strings.EqualFold(name[:len(p)], p) })
+}
+
+// kept returns the reply headers that Claude Code reads.
+func kept(h http.Header) http.Header {
+	out := http.Header{}
+	for k, v := range h {
+		if startsWith(k, "anthropic-") || slices.Contains(fromClaude, k) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// noOAuth removes what announces a login from the list of beta features. The
+// member has a key of its own.
+func noOAuth(list string) string {
+	names := strings.Split(list, ",")
+	names = slices.DeleteFunc(names, func(n string) bool { return strings.HasPrefix(strings.TrimSpace(n), "oauth-") })
+	return strings.Join(names, ",")
+}
+
+// request builds a call to a path of an endpoint, with everything but Accept.
+func (c *Client) request(ctx context.Context, call Call, path string) (*http.Request, *dialect.APIError) {
+	e := call.Endpoint
+	addr, own := strings.TrimRight(e.BaseURL, "/")+path, e.Auth == store.AgentLogin
+	if own {
+		if call.Login == "" {
+			return nil, &dialect.APIError{Class: dialect.Auth, Status: 401, Type: "authentication_error", Message: "A Claude plan only works with the login that Claude Code sends."}
+		}
+		if addr = c.Anthropic + path; call.Query != "" {
+			addr += "?" + call.Query
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", addr, bytes.NewReader(call.Body))
+	if err != nil {
+		return nil, &dialect.APIError{Class: dialect.Unreachable, Message: "The endpoint's address is not valid."}
+	}
+	if own {
+		for k, v := range call.Header {
+			if startsWith(k, aboutClaude...) || slices.Contains(alsoClaude, k) {
+				req.Header[k] = slices.Clone(v)
+			}
+		}
+		req.Header.Set("Authorization", "Bearer "+call.Login)
+	} else {
+		for k, v := range call.Header {
+			if p := passed[call.Format]; p == "" || !startsWith(k, p) {
+				continue
+			}
+			for _, one := range v {
+				if k == "Anthropic-Beta" {
+					one = noOAuth(one)
+				}
+				if one != "" {
+					req.Header.Add(k, one)
+				}
+			}
+		}
+		c.sign(req, e, call.Format, c.secret(e.ID))
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return req, nil
 }
 
 const maxErrorBody = 1 << 20
@@ -90,58 +168,54 @@ func (c *Client) Open(ctx context.Context, call Call) (*Stream, *dialect.APIErro
 	if call.Connect > 0 {
 		ctx = context.WithValue(ctx, connectKey{}, call.Connect)
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(call.Endpoint.BaseURL, "/")+path(call.Format, call.Model), bytes.NewReader(call.Body))
-	if err != nil {
-		return nil, &dialect.APIError{Class: dialect.Unreachable, Message: "The endpoint's address is not valid."}
+	req, fail := c.request(ctx, call, path(call.Format, call.Model))
+	if fail != nil {
+		return nil, fail
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	for _, h := range passed[call.Format] {
-		for _, v := range call.Header.Values(h) {
-			req.Header.Add(h, v)
-		}
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "text/event-stream")
 	}
-	c.sign(req, call.Endpoint, call.Format, c.secret(call.Endpoint.ID))
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, unreachable(ctx, err)
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if res.StatusCode == 200 && (kind == "text/event-stream" || kind == "") {
-		return &Stream{Header: res.Header, Body: res.Body}, nil
+		s := &Stream{Header: res.Header, Body: res.Body}
+		if call.Endpoint.Auth == store.AgentLogin {
+			s.Header = kept(res.Header)
+		}
+		return s, nil
 	}
 	defer res.Body.Close()
-	return nil, c.failure(call.Endpoint, call.Format, res)
+	return nil, c.failure(call, res)
 }
 
-// Post sends a body to a path of an endpoint and returns the reply as it comes.
-func (c *Client) Post(ctx context.Context, e *store.Endpoint, f dialect.Format, path string, body []byte, agent http.Header) (*Stream, *dialect.APIError) {
+// Post sends a call to another path and returns the reply as it comes.
+func (c *Client) Post(ctx context.Context, call Call, path string) (*Stream, *dialect.APIError) {
 	ctx = context.WithValue(ctx, connectKey{}, 5*time.Second)
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(e.BaseURL, "/")+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, &dialect.APIError{Class: dialect.Unreachable, Message: "The endpoint's address is not valid."}
+	req, fail := c.request(ctx, call, path)
+	if fail != nil {
+		return nil, fail
 	}
-	req.Header.Set("Content-Type", "application/json")
-	for _, h := range passed[f] {
-		for _, v := range agent.Values(h) {
-			req.Header.Add(h, v)
-		}
-	}
-	c.sign(req, e, f, c.secret(e.ID))
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, unreachable(ctx, err)
 	}
 	if res.StatusCode != 200 {
 		defer res.Body.Close()
-		return nil, c.failure(e, f, res)
+		return nil, c.failure(call, res)
 	}
 	return &Stream{Header: res.Header, Body: res.Body}, nil
 }
 
-func (c *Client) failure(e *store.Endpoint, f dialect.Format, res *http.Response) *dialect.APIError {
+func (c *Client) failure(call Call, res *http.Response) (fail *dialect.APIError) {
+	f := call.Format
 	body, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBody))
-	body = redact(body, c.secret(e.ID))
+	body = redact(redact(body, c.secret(call.Endpoint.ID)), call.Login)
+	if call.Endpoint.Auth == store.AgentLogin {
+		defer func() { fail.Header = kept(res.Header) }()
+	}
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		return &dialect.APIError{Class: dialect.Unreachable, Status: 502, Message: "The endpoint answered with a redirect. Enter its final address instead."}
 	}

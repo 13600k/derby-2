@@ -51,6 +51,7 @@ var (
 var Kinds = []Kind{
 	{ID: "openai", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", Formats: []dialect.Format{responses, chat}, Auth: "bearer", Directory: "openai", Quiet: true, CacheTTL: 10 * time.Minute, Rejects: map[dialect.Format][]string{chat: {"max_tokens", "top_k"}}},
 	{ID: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com/v1", Formats: []dialect.Format{messages}, Auth: "x-api-key", Directory: "anthropic", CacheTTL: 5 * time.Minute},
+	{ID: store.ClaudeCode, Name: "Claude plan, for Claude Code only", BaseURL: store.ClaudeCodeURL, Formats: []dialect.Format{messages}, Auth: store.AgentLogin, Directory: "anthropic", CacheTTL: 5 * time.Minute},
 	{ID: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta", Formats: []dialect.Format{gemini}, Auth: "x-goog-api-key", Directory: "google", FetchMedia: true, CacheTTL: 5 * time.Minute},
 	{ID: "openrouter", Name: "OpenRouter", BaseURL: "https://openrouter.ai/api/v1", Formats: []dialect.Format{chat, messages, responses}, Auth: "bearer", Directory: "openrouter", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
 	{ID: "xai", Name: "xAI", BaseURL: "https://api.x.ai/v1", Formats: []dialect.Format{responses, chat}, Auth: "bearer", Directory: "xai", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
@@ -83,7 +84,7 @@ func kindForHost(base string) *Kind {
 		return nil
 	}
 	for i := range Kinds {
-		if k, err := url.Parse(Kinds[i].BaseURL); err == nil && k.Host != "" && strings.EqualFold(k.Host, u.Host) {
+		if k, err := url.Parse(Kinds[i].BaseURL); err == nil && k.Host != "" && Kinds[i].Auth != store.AgentLogin && strings.EqualFold(k.Host, u.Host) {
 			return &Kinds[i]
 		}
 	}

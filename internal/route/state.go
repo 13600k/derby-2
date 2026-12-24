@@ -3,8 +3,10 @@
 package route
 
 import (
+	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +38,7 @@ type health struct {
 
 	active  int
 	testing bool
+	told    bool // Claude Code has heard that this login was refused
 }
 
 // place is where a conversation was last served.
@@ -54,11 +57,13 @@ type State struct {
 	changed chan struct{}    // closed and replaced when a member may be free again
 	queue   map[*Job]*waiter
 	turns   map[string]time.Time // when a session last got a place, while anyone waits
+	logins  map[string]*health   // trouble of one login on a Claude plan; never saved
+	recent  map[string]string    // the login used last, by target
 	now     func() time.Time
 }
 
 func NewState() *State {
-	return &State{health: map[string]*health{}, places: map[string]place{}, starts: map[string]place{}, queue: map[*Job]*waiter{}, turns: map[string]time.Time{}, changed: make(chan struct{}), now: time.Now}
+	return &State{health: map[string]*health{}, places: map[string]place{}, starts: map[string]place{}, queue: map[*Job]*waiter{}, turns: map[string]time.Time{}, logins: map[string]*health{}, recent: map[string]string{}, changed: make(chan struct{}), now: time.Now}
 }
 
 func target(e *store.Endpoint, m *store.Member) string { return e.ID + " " + m.Model }
@@ -68,6 +73,22 @@ func (s *State) at(key string) *health {
 	if h == nil {
 		h = &health{}
 		s.health[key] = h
+	}
+	return h
+}
+
+// account is what is known about the candidate's login. A limit or a refusal is
+// that person's own, and others may use the same endpoint.
+func (s *State) account(c *candidate) *health {
+	k := target(c.e, c.m)
+	s.recent[k] = c.login
+	h := s.logins[k+" "+c.login]
+	if h == nil {
+		if len(s.logins) >= 1000 {
+			clear(s.logins) // at worst, each is refused once more
+		}
+		h = &health{}
+		s.logins[k+" "+c.login] = h
 	}
 	return h
 }
@@ -85,10 +106,9 @@ func (s *State) Changed() <-chan struct{} {
 }
 
 // resting returns the health record that keeps a member out of use, or nil.
-func (s *State) resting(e *store.Endpoint, m *store.Member) *health {
+func (s *State) resting(c *candidate) *health {
 	var worst *health
-	for _, k := range []string{e.ID, target(e, m)} {
-		h := s.health[k]
+	for _, h := range []*health{s.health[c.e.ID], s.health[target(c.e, c.m)], s.logins[target(c.e, c.m)+" "+c.login]} {
 		if h == nil || !h.Test && !h.Until.After(s.now()) {
 			continue
 		}
@@ -121,10 +141,13 @@ func remedy(err *dialect.APIError, kind string, n int, now time.Time) (rest time
 		if asked == 0 {
 			asked = time.Hour
 		}
-		return asked, kind != "gemini", false
+		return asked, kind != "gemini" && kind != store.ClaudeCode, false
 	case dialect.Overloaded:
 		return max(asked, double(5*time.Second, 5*time.Minute, n)), false, false
 	case dialect.Auth:
+		if kind == store.ClaudeCode {
+			return double(5*time.Minute, time.Hour, n), false, false
+		}
 		if err.Status == 403 { // may concern only this request or model
 			if n < 3 {
 				return 0, false, false
@@ -153,23 +176,37 @@ func remedy(err *dialect.APIError, kind string, n int, now time.Time) (rest time
 // quick failed request an hour instead of parking a member for good.
 const recheck = time.Hour
 
-// Fail records a failure of a request that began at started.
-func (s *State) Fail(e *store.Endpoint, m *store.Member, err *dialect.APIError, started time.Time) {
+// Fail records a failure of a request that began at started. It reports whether
+// the agent has to hear of it even if others could answer: Claude Code renews
+// its login only when it is told that the old one was refused.
+func (s *State) Fail(c *candidate, err *dialect.APIError, started time.Time) (tell bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
-	t := s.at(target(e, m))
+	e, now := c.e, s.now()
+	t := s.at(target(e, c.m))
 	t.Good, t.Bad = t.Good*0.98, t.Bad*0.98+1
-	n := 1
-	_, wide, _ := remedy(err, e.Kind, n, now)
+	_, wide, _ := remedy(err, e.Kind, 1, now)
 	h := t
 	if wide {
 		h = s.at(e.ID)
+	}
+	if c.login != "" {
+		switch own := s.account(c); err.Class {
+		case dialect.Auth:
+			if err.Status == 401 && !own.told {
+				own.told = true
+				return true
+			}
+			h = own
+		case dialect.RateLimit, dialect.Quota, dialect.NotFound:
+			h = own
+		}
 	}
 	if h.Class == "" || h.Since.IsZero() || !started.Before(h.Since) {
 		h.Fails++ // requests that were already under way count as one failure
 	}
 	rest, _, test := remedy(err, e.Kind, h.Fails, now)
+	test = test && c.login == "" // the router can't test a plan; the next request does
 	h.Class, h.Message, h.Since, h.ResetAt, h.Test = err.Class, err.Message, now, err.ResetAt, test
 	if h.ResetAt.IsZero() && err.RetryAfter > 0 {
 		h.ResetAt = now.Add(err.RetryAfter)
@@ -177,6 +214,7 @@ func (s *State) Fail(e *store.Endpoint, m *store.Member, err *dialect.APIError, 
 	if until := now.Add(min(rest, recheck)); rest > 0 && until.After(h.Until) {
 		h.Until = until
 	}
+	return false
 }
 
 // Outcome is what a finished reply teaches about its member.
@@ -197,10 +235,14 @@ func average(old *float64, v float64) {
 }
 
 // Succeed records a complete reply.
-func (s *State) Succeed(e *store.Endpoint, m *store.Member, o Outcome) {
+func (s *State) Succeed(c *candidate, o Outcome) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	h := s.at(target(e, m))
+	h := s.at(target(c.e, c.m))
+	var own *health
+	if c.login != "" {
+		own = s.account(c)
+	}
 	h.Good, h.Bad = h.Good*0.98+1, h.Bad*0.98
 	if o.First > 0 {
 		average(&h.FirstMS, float64(o.First.Milliseconds()))
@@ -214,7 +256,7 @@ func (s *State) Succeed(e *store.Endpoint, m *store.Member, o Outcome) {
 			average(&h.Chars, min(max(float64(o.Chars)/float64(p), 1), 8))
 		}
 	}
-	for _, h := range []*health{h, s.health[e.ID]} {
+	for _, h := range []*health{h, s.health[c.e.ID], own} {
 		// A long reply that began before the trouble says nothing about it.
 		if h != nil && !o.Started.Before(h.Since) {
 			h.recover()
@@ -224,7 +266,7 @@ func (s *State) Succeed(e *store.Endpoint, m *store.Member, o Outcome) {
 }
 
 func (h *health) recover() {
-	h.Class, h.Message, h.Fails, h.Test = "", "", 0, false
+	h.Class, h.Message, h.Fails, h.Test, h.told = "", "", 0, false, false
 	h.Since, h.Until, h.ResetAt = time.Time{}, time.Time{}, time.Time{}
 }
 
@@ -239,6 +281,7 @@ func (s *State) Clear(endpointID string) {
 			h.Learned = nil
 		}
 	}
+	maps.DeleteFunc(s.logins, func(k string, _ *health) bool { return strings.HasPrefix(k, endpointID+" ") })
 	s.wake()
 }
 
@@ -355,7 +398,7 @@ func (s *State) Statuses(cfg *store.Config) map[string]Status {
 					st.Waiting++
 				}
 			}
-			if h := s.resting(e, m); h != nil {
+			if h := s.resting(&candidate{e: e, m: m, login: s.recent[target(e, m)]}); h != nil {
 				st.State, st.Class, st.Message = "resting", h.Class, h.Message
 				st.Since, st.Until, st.ResetAt = when(h.Since), when(h.Until), when(h.ResetAt)
 				if h.Test {
@@ -427,7 +470,7 @@ func (s *State) due(cfg *store.Config) (out []candidate) {
 			if e == nil || !e.Enabled || !m.Enabled {
 				continue
 			}
-			h := s.resting(e, m)
+			h := s.resting(&candidate{e: e, m: m})
 			if h == nil || !h.Test || h.testing || h.Until.After(s.now()) || taken[h] {
 				continue
 			}

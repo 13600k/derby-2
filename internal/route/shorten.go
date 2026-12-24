@@ -70,6 +70,9 @@ func (e *Engine) shorten(ctx context.Context, j *Job, c *candidate, w *writer) (
 		return &dialect.APIError{Class: dialect.TooLong, Status: 400, Type: "invalid_request_error", Code: noRoom,
 			Message: fmt.Sprintf("This conversation is too long for the members that are available now (%d tokens), and the router could not shorten it: %s.", window, why)}
 	}
+	if c.login != "" {
+		return no("a Claude plan only gets what Claude Code sends"), false
+	}
 	if len(j.Request.Needs) > 0 {
 		return no("it uses " + strings.Join(j.Request.Needs, ", ") + ", which has to be passed on unchanged"), false
 	}
@@ -97,7 +100,7 @@ func (e *Engine) shorten(ctx context.Context, j *Job, c *candidate, w *writer) (
 			if !bad.Class.FailOver() {
 				return no("the summary failed with \"" + bad.Message + "\""), false
 			}
-			e.State.Fail(c.e, c.m, bad, clock)
+			e.State.Fail(c, bad, clock)
 			return bad, false
 		}
 	}

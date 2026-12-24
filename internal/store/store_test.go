@@ -157,3 +157,28 @@ func TestMasterKeyFile(t *testing.T) {
 		t.Fatalf("mode %v", st.Mode())
 	}
 }
+
+func TestLoginOfClaudeCodeStaysWithAnthropic(t *testing.T) {
+	good := func() Endpoint {
+		return Endpoint{ID: "p", Name: "Plan", Kind: ClaudeCode, BaseURL: ClaudeCodeURL, Formats: []dialect.Format{dialect.Messages}, Auth: AgentLogin, Enabled: true}
+	}
+	check := func(e Endpoint) error { c := Default(); c.Endpoints = []Endpoint{e}; return c.Validate() }
+	if err := check(good()); err != nil {
+		t.Fatal(err)
+	}
+	for name, spoil := range map[string]func(*Endpoint){
+		"another address": func(e *Endpoint) { e.BaseURL = "https://api.anthropic.com.example.com/v1" },
+		"no encryption":   func(e *Endpoint) { e.BaseURL = "http://api.anthropic.com/v1" },
+		"another kind":    func(e *Endpoint) { e.Kind = "custom" },
+		"another sign-in": func(e *Endpoint) { e.Auth = "bearer" },
+		"another format":  func(e *Endpoint) { e.Formats = []dialect.Format{dialect.Messages, dialect.Chat} },
+		"a stored secret": func(e *Endpoint) { e.Hint = "sk-…1234" },
+		"extra headers":   func(e *Endpoint) { e.Headers = map[string]string{"X-Team": "a"} },
+		"a cache group":   func(e *Endpoint) { e.CacheGroup = "g" },
+	} {
+		e := good()
+		if spoil(&e); check(e) == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}

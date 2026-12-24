@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -45,6 +46,7 @@ func (s *stream) Write(b []byte) error {
 }
 
 func describe(h http.Header, i route.Info) {
+	maps.Copy(h, i.Header)
 	if i.Member != "" {
 		h.Set("X-Derby2-Member", header(i.Member))
 		h.Set("X-Derby2-Attempts", strconv.Itoa(i.Attempts))
@@ -130,6 +132,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, f dialect.Format,
 	if k.LogPrompt {
 		rec.Prompt, rec.Flags = raw, append(rec.Flags, "prompt")
 	}
+	received := raw
 	if found := guard.Loops(req); found != nil {
 		rec.Detail.Loop, rec.Flags = found, append(rec.Flags, "loop")
 		switch k.Loop {
@@ -154,7 +157,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, f dialect.Format,
 	ctx, done := s.track(r.Context(), k.ID)
 	defer done()
 	out := &stream{w: w, rc: http.NewResponseController(w)}
-	res := s.Engine.Serve(ctx, &route.Job{ID: rec.ID, Config: cfg, Model: m, Format: f, Body: raw, Request: req, Header: r.Header, Identity: who, Sink: out, Keep: keep})
+	res := s.Engine.Serve(ctx, &route.Job{ID: rec.ID, Config: cfg, Model: m, Format: f, Body: raw, Request: req, Header: r.Header, Identity: who, Sink: out, Keep: keep,
+		Login: loginOf(r), Query: r.URL.RawQuery, Received: received})
 	s.note(rec, k, res)
 
 	switch {
@@ -164,10 +168,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, f dialect.Format,
 	case res.Err != nil && res.Opened:
 		rec.Status, rec.Class, rec.Detail.Message = 200, string(res.Err.Class), res.Err.Message
 		return nil
-	case res.Err != nil && res.Raw && (res.Err.Class == dialect.BadRequest || res.Err.Class == dialect.Policy):
+	case res.Err != nil && (res.Direct || res.Raw && (res.Err.Class == dialect.BadRequest || res.Err.Class == dialect.Policy)):
 		// The provider's own words, in the agent's own format.
 		rec.Status, rec.Class, rec.Detail.Message = res.Err.Status, string(res.Err.Class), res.Err.Message
-		describe(w.Header(), route.Info{Member: last(res).Name, Attempts: len(res.Attempts)})
+		describe(w.Header(), route.Info{Member: last(res).Name, Attempts: len(res.Attempts), Header: res.Err.Header})
 		writeJSON(w, res.Err.Status, res.Err.Raw)
 		return nil
 	case res.Err != nil:
@@ -254,7 +258,7 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, f, fail)
 		return
 	}
-	n := s.Engine.Count(r.Context(), &route.Job{Config: cfg, Model: m, Format: f, Body: full, Request: req, Header: r.Header})
+	n := s.Engine.Count(r.Context(), &route.Job{Config: cfg, Model: m, Format: f, Body: full, Request: req, Header: r.Header, Login: loginOf(r), Query: r.URL.RawQuery, Received: raw})
 	writeJSON(w, 200, encode(map[string]int{"input_tokens": n}))
 }
 

@@ -16,16 +16,21 @@ import (
 func (e *Engine) Count(ctx context.Context, j *Job) int {
 	all, _ := candidates(j)
 	for _, c := range all {
-		if c.e.Kind != "anthropic" || c.format != dialect.Messages || e.State.free(c) != nil {
+		if c.e.Kind != "anthropic" && c.login == "" || c.format != dialect.Messages || e.State.free(c) != nil {
 			continue
 		}
-		body, err := dialect.EditTop(j.Body, map[string]any{"model": c.m.Model}, []string{"max_tokens", "stream"})
+		body, err := j.received(c), error(nil)
+		if c.login == "" {
+			body, err = dialect.EditTop(j.Body, map[string]any{"model": c.m.Model}, []string{"max_tokens", "stream"})
+		} else if j.Request.Model != c.m.Model {
+			body, err = dialect.ReplaceModel(body, c.m.Model)
+		}
 		if err != nil {
 			break
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		s, fail := e.Client.Post(ctx, c.e, dialect.Messages, "/messages/count_tokens", body, j.Header)
+		s, fail := e.Client.Post(ctx, upstream.Call{Endpoint: c.e, Format: dialect.Messages, Body: body, Header: j.Header, Login: j.Login, Query: j.Query}, "/messages/count_tokens")
 		if fail != nil {
 			break
 		}
@@ -58,7 +63,7 @@ func (s *State) charsPerToken(usual float64, of ...*candidate) float64 {
 func (s *State) free(c *candidate) *health {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.resting(c.e, c.m)
+	return s.resting(c)
 }
 
 // Legacy forwards a request of the old completions API, which only some servers
@@ -76,7 +81,7 @@ func (e *Engine) Legacy(ctx context.Context, j *Job) (*upstream.Stream, string, 
 			return nil, "", &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Message: "The request body is not valid JSON."}
 		}
 		clock := e.State.now()
-		s, fail := e.Client.Post(ctx, ep, dialect.Chat, "/completions", body, j.Header)
+		s, fail := e.Client.Post(ctx, upstream.Call{Endpoint: ep, Format: dialect.Chat, Body: body, Header: j.Header}, "/completions")
 		switch {
 		case fail == nil:
 			return s, ep.Name, nil
@@ -84,7 +89,7 @@ func (e *Engine) Legacy(ctx context.Context, j *Job) (*upstream.Stream, string, 
 		case !fail.Class.FailOver():
 			return nil, "", fail
 		default:
-			e.State.Fail(ep, m, fail, clock)
+			e.State.Fail(&candidate{e: ep, m: m}, fail, clock)
 			last = fail
 		}
 	}

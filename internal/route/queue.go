@@ -29,7 +29,7 @@ func (s *State) join(j *Job, all []*candidate, skip map[string]bool) <-chan stru
 	}
 	// A place that opened since the last look would otherwise be missed.
 	for _, c := range all {
-		if n := c.m.Room(); !skip[c.m.ID] && s.resting(c.e, c.m) == nil && (n == 0 || s.at(target(c.e, c.m)).active < n && !s.behind(j, target(c.e, c.m))) {
+		if n := c.m.Room(); !skip[c.m.ID] && s.resting(c) == nil && (n == 0 || s.at(target(c.e, c.m)).active < n && !s.behind(j, target(c.e, c.m))) {
 			now := make(chan struct{})
 			close(now)
 			return now

@@ -2,6 +2,8 @@ package route
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,6 +25,7 @@ type candidate struct {
 	caps   caps.Set
 	index  int
 	health *health
+	login  string // stands for the agent's own login, on a Claude plan
 
 	plain bool // send no earlier reasoning
 	tight bool // it found the conversation too long
@@ -32,6 +35,15 @@ type candidate struct {
 }
 
 func (c *candidate) name() string { return c.e.Name }
+
+// claudeOnly is what other agents lack on a Claude plan.
+const claudeOnly = "Claude Code with its own login"
+
+// fingerprint tells logins apart without keeping them.
+func fingerprint(login string) string {
+	sum := sha256.Sum256([]byte(login))
+	return hex.EncodeToString(sum[:8])
+}
 
 // candidates lists the members that can serve a request at all. For the rest it
 // says what they lack.
@@ -51,6 +63,13 @@ func candidates(j *Job) (out []*candidate, lacking map[string]string) {
 			c.format = j.Format
 		default:
 			c.format = e.Formats[0]
+		}
+		if e.Auth == store.AgentLogin {
+			if j.Login == "" || c.format != j.Format {
+				lacking[e.Name] = claudeOnly
+				continue
+			}
+			c.login = fingerprint(j.Login)
 		}
 		if len(j.Request.Needs) > 0 && c.format != j.Format {
 			lacking[e.Name] = strings.Join(j.Request.Needs, ", ")
@@ -123,7 +142,7 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 	now := s.now()
 	var free []*candidate
 	for _, c := range all {
-		if skip[c.m.ID] || s.resting(c.e, c.m) != nil {
+		if skip[c.m.ID] || s.resting(c) != nil {
 			continue
 		}
 		if n := c.m.Room(); n > 0 && (s.at(target(c.e, c.m)).active >= n || s.behind(j, target(c.e, c.m))) {
@@ -249,17 +268,34 @@ func (s *State) settle(j *Job, c *candidate) {
 	s.remember(s.places, j.conversation(), place{c.m.ID, s.now(), s.now().Add(j.warmth(c))})
 }
 
+// insist reserves a Claude plan that rests, when nobody else can answer.
+// Anthropic then says itself what is wrong, in words that Claude Code
+// understands, and a plan that works again is noticed at once.
+func (s *State) insist(all []*candidate, skip map[string]bool) *candidate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range all {
+		if c.login != "" && !skip[c.m.ID] && s.resting(c) != nil {
+			s.at(target(c.e, c.m)).active++
+			return c
+		}
+	}
+	return nil
+}
+
 // next says when the earliest of the members may be free again. ok is false when
-// none will be without help, and full when one only lacks room.
+// none will be without help, and full when one only lacks room. A Claude plan
+// that rests is not worth waiting for: see insist.
 func (s *State) next(all []*candidate, skip map[string]bool) (at time.Time, full, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range all {
-		if skip[c.m.ID] {
+		h := s.resting(c)
+		if skip[c.m.ID] || h != nil && c.login != "" {
 			continue
 		}
 		t := s.now().Add(time.Second) // full: a place may open any moment
-		if h := s.resting(c.e, c.m); h != nil {
+		if h != nil {
 			if t = h.Until; h.Test {
 				t = later(t, s.now()).Add(time.Second) // the test takes a moment
 			}
@@ -289,7 +325,7 @@ func (s *State) exhausted(j *Job, all []*candidate, last *dialect.APIError) *dia
 	var soonest time.Time
 	for _, c := range all {
 		reason := "failed on this request"
-		if h := s.resting(c.e, c.m); h != nil {
+		if h := s.resting(c); h != nil {
 			reason = strings.ReplaceAll(string(h.Class), "_", " ")
 			if !h.Test {
 				reason += ", back in " + max(h.Until.Sub(now), time.Second).Round(time.Second).String()

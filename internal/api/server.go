@@ -125,11 +125,35 @@ func (s *Server) refuse(w http.ResponseWriter, f dialect.Format, e *dialect.APIE
 	writeJSON(w, e.HTTPStatus(), dialect.For(f).EncodeError(e))
 }
 
+// ownKey is the header for the router's key when Authorization holds something
+// else: the login that Claude Code keeps for a Claude plan.
+const ownKey = "X-Derby2-Key"
+
+func bearer(r *http.Request) string {
+	if scheme, v, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "bearer") {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+// loginOf returns the login that Claude Code sent for a Claude plan. Anthropic
+// allows it for Claude Code alone, so other agents never get to use theirs.
+func loginOf(r *http.Request) string {
+	v := bearer(r)
+	if r.Header.Get(ownKey) == "" || store.IsKey(v) || !strings.HasPrefix(r.UserAgent(), "claude-cli/") {
+		return ""
+	}
+	return v
+}
+
 // key finds the API key of a request.
 func (s *Server) key(r *http.Request) (*store.APIKey, *dialect.APIError) {
-	plain := r.Header.Get("x-api-key")
-	if scheme, v, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "bearer") {
-		plain = strings.TrimSpace(v)
+	plain := r.Header.Get(ownKey)
+	if plain == "" {
+		plain = bearer(r)
+	}
+	if plain == "" {
+		plain = r.Header.Get("x-api-key")
 	}
 	denied := func(msg string) *dialect.APIError {
 		return &dialect.APIError{Class: dialect.Denied, Status: 401, Type: "authentication_error", Code: "invalid_api_key", Message: msg}
@@ -139,6 +163,8 @@ func (s *Server) key(r *http.Request) (*store.APIKey, *dialect.APIError) {
 	}
 	k := s.Store.Snapshot().KeyByHash(store.HashKey(plain))
 	switch {
+	case k == nil && strings.HasPrefix(plain, "sk-ant-oat"):
+		return nil, denied("This is a Claude login, not a key of this router. Send the router's key as well, in the header \"x-derby2-key: <key>\". In Claude Code, set it with ANTHROPIC_CUSTOM_HEADERS.")
 	case k == nil:
 		return nil, denied("This API key is not known. Keys are made in the router's web UI.")
 	case k.Revoked != nil:

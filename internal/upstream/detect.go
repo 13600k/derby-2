@@ -241,6 +241,9 @@ func (l *listed) UnmarshalJSON(b []byte) error {
 
 // Models lists what an endpoint offers and what it says about each model.
 func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) ([]Found, error) {
+	if e.Auth == store.AgentLogin {
+		return nil, errors.New("a Claude plan only answers Claude Code")
+	}
 	addr := strings.TrimRight(e.BaseURL, "/") + "/models"
 	switch e.Kind {
 	case "anthropic":
@@ -482,7 +485,7 @@ func Facts(d *caps.Directory, kind, model string) caps.Set {
 		put("cache_min_tokens", 1024)
 		put("json_mode", true)
 		put("strict_tools", true)
-	case kind == "anthropic":
+	case kind == "anthropic" || kind == store.ClaudeCode:
 		settings = []string{"temperature", "top_p", "top_k", "stop"}
 	case kind == "gemini":
 		settings = all
@@ -495,7 +498,12 @@ func Facts(d *caps.Directory, kind, model string) caps.Set {
 			put(p, 0)
 		}
 	}
-	if kind == "openai" || kind == "anthropic" || kind == "gemini" {
+	if kind == store.ClaudeCode { // the plan is paid for already
+		for _, p := range []string{"price_input", "price_output", "price_cache_read", "price_cache_write"} {
+			s.Put(p, 0, caps.Catalog)
+		}
+	}
+	if kind == "openai" || kind == "anthropic" || kind == store.ClaudeCode || kind == "gemini" {
 		put("prompt_cache", true)
 		put("cache_ttl_seconds", int(k.CacheTTL/time.Second))
 		if yes, _ := s.Bool("tools"); yes {

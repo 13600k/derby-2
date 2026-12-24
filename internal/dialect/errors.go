@@ -44,7 +44,8 @@ type APIError struct {
 	RetryAfter  time.Duration
 	ShouldRetry *bool
 	ResetAt     time.Time
-	Raw         []byte // the provider's own body, for returning it unchanged
+	Raw         []byte      // the provider's own body, for returning it unchanged
+	Header      http.Header // the provider's own headers, if the agent called with its own login
 }
 
 func (e *APIError) Error() string { return string(e.Class) + ": " + e.Message }

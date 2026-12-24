@@ -26,6 +26,14 @@ type Config struct {
 	Settings  Settings       `json:"settings"`
 }
 
+// A Claude plan has no credential here. Claude Code sends its own login with
+// each request, and it may only go to Anthropic.
+const (
+	ClaudeCode    = "claude-code" // the kind of such an endpoint
+	ClaudeCodeURL = "https://api.anthropic.com/v1"
+	AgentLogin    = "agent" // the way to sign in: with what the agent sent
+)
+
 // Endpoint is one place that serves models, with one credential.
 type Endpoint struct {
 	ID      string            `json:"id"`
@@ -33,7 +41,7 @@ type Endpoint struct {
 	Kind    string            `json:"kind"`     // openai, anthropic, vllm, ... see upstream.Kinds
 	BaseURL string            `json:"base_url"` // up to and including the version, such as https://host/v1
 	Formats []dialect.Format  `json:"formats"`  // the APIs it serves, best first
-	Auth    string            `json:"auth"`     // bearer, x-api-key, x-goog-api-key or none
+	Auth    string            `json:"auth"`     // bearer, x-api-key, x-goog-api-key, none or agent
 	Hint    string            `json:"secret_hint"`
 	Headers map[string]string `json:"headers"`
 	Enabled bool              `json:"enabled"`
@@ -210,6 +218,9 @@ func NewKey(name string) (string, APIKey) {
 	return plain, APIKey{ID: NewID("key"), Name: name, Hash: HashKey(plain), Hint: plain[:7] + "…" + plain[len(plain)-4:], Created: time.Now().UTC(), Loop: LoopFlag}
 }
 
+// IsKey reports whether text looks like one of this router's own keys.
+func IsKey(plain string) bool { return strings.HasPrefix(plain, keyPrefix) }
+
 // HashKey needs no salt or slow hash: the keys are 32 random bytes.
 func HashKey(plain string) string {
 	h := sha256.Sum256([]byte(plain))
@@ -283,7 +294,11 @@ func (c *Config) Validate() error {
 				bad("%s: %q is not a known API", e.Name, f)
 			}
 		}
-		if !slices.Contains([]string{"bearer", "x-api-key", "x-goog-api-key", "none"}, e.Auth) {
+		if e.Kind == ClaudeCode || e.Auth == AgentLogin {
+			if e.Kind != ClaudeCode || e.Auth != AgentLogin || e.BaseURL != ClaudeCodeURL || !slices.Equal(e.Formats, []dialect.Format{dialect.Messages}) || e.Hint != "" || len(e.Headers) > 0 || e.CacheGroup != "" {
+				bad("%s: a Claude plan is used with Claude Code's own login, which goes unchanged to %s and is never stored. Only its name can be set", e.Name, ClaudeCodeURL)
+			}
+		} else if !slices.Contains([]string{"bearer", "x-api-key", "x-goog-api-key", "none"}, e.Auth) {
 			bad("%s: %q is not a known way to sign in", e.Name, e.Auth)
 		}
 		if len(e.CacheGroup) > 64 || strings.TrimSpace(e.CacheGroup) != e.CacheGroup {

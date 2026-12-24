@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -88,6 +90,19 @@ func (c *Catalog) Fetch(ctx context.Context) error {
 // Facts is what is known in advance about a model.
 func (c *Catalog) Facts(kind, model string) caps.Set {
 	return upstream.Facts(c.dir.Load(), kind, model)
+}
+
+// Known lists the models of a provider that can't be asked for them.
+func (c *Catalog) Known(kind string) []upstream.Found {
+	out := []upstream.Found{}
+	d := c.dir.Load()
+	if d == nil {
+		return out
+	}
+	for _, id := range slices.Sorted(maps.Keys(d.Providers[upstream.KindOf(kind).Directory])) {
+		out = append(out, upstream.Found{ID: id, Reported: c.Facts(kind, id)})
+	}
+	return out
 }
 
 // Refresh updates every member's facts and saves them if anything changed.

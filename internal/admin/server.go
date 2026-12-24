@@ -431,6 +431,9 @@ func (s *Server) endpointModels(_ http.ResponseWriter, r *http.Request) (any, er
 	if e == nil {
 		return nil, missing
 	}
+	if e.Auth == store.AgentLogin {
+		return obj{"models": s.Catalog.Known(e.Kind)}, nil
+	}
 	found, err := s.Client.Models(r.Context(), e, s.Store.Secret(e.ID))
 	if err != nil {
 		return nil, bad("%s.", upper(err.Error()))
@@ -570,6 +573,9 @@ func (s *Server) test(_ http.ResponseWriter, r *http.Request) (any, error) {
 			e := cfg.Endpoint(m.EndpointID)
 			if m.ID != id || e == nil {
 				continue
+			}
+			if e.Auth == store.AgentLogin {
+				return obj{"works": false, "problem": "Only Claude Code can test this, because the router has no login of its own. Send something from Claude Code, and the result shows here.", "tests": []upstream.Test{}}, nil
 			}
 			found, tests, fail := s.Client.Probe(r.Context(), e, m)
 			if fail != nil {

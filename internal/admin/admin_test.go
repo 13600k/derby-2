@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/13600k/derby-2/internal/api"
+	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
 	"github.com/13600k/derby-2/internal/fakellm"
 	"github.com/13600k/derby-2/internal/guard"
@@ -354,5 +355,32 @@ func TestCatalogRefresh(t *testing.T) {
 	again.load()
 	if n, _ := again.Facts("openai", "tool").Int("context_window"); n != 777 {
 		t.Fatal("the list was forgotten over a restart")
+	}
+}
+
+func TestClaudePlan(t *testing.T) {
+	g := newRig(t)
+	g.signIn()
+	dir := &caps.Directory{Providers: map[string]map[string]caps.Set{"anthropic": {"claude-b": {}, "claude-a": {}}}}
+	dir.Providers["anthropic"]["claude-a"].Put("context_window", 200000, caps.Catalog)
+	g.s.Catalog.dir.Store(dir)
+	in := map[string]any{"name": "My plan", "kind": "claude-code", "base_url": "https://api.anthropic.com/v1", "formats": []string{"messages"}, "auth": "agent", "enabled": true}
+	in["secret"] = "sk-ant-oat01-x"
+	if status, out, _ := g.call("POST", "/api/endpoints", in); status != 422 {
+		t.Fatalf("a login was stored: %d %v", status, out)
+	}
+	delete(in, "secret")
+	id := g.must("POST", "/api/endpoints", in)["id"].(string)
+	list := g.must("GET", "/api/endpoints/"+id+"/models", nil)["models"].([]any)
+	if len(list) != 2 || list[0].(map[string]any)["id"] != "claude-a" {
+		t.Fatalf("%v", list)
+	}
+	g.must("POST", "/api/models", map[string]any{"id": "claude-a", "placement": "order", "stickiness": "cache", "members": []any{map[string]any{"endpoint_id": id, "model": "claude-a", "enabled": true}}})
+	m := g.s.Store.Snapshot().Models[0].Members[0]
+	if n, _ := m.Caps().Int("context_window"); n != 200000 {
+		t.Errorf("%v", m.Caps())
+	}
+	if out := g.must("POST", "/api/members/"+m.ID+"/test", obj{}); out["works"] != false || !strings.Contains(out["problem"].(string), "Claude Code") {
+		t.Errorf("%v", out)
 	}
 }

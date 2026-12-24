@@ -45,7 +45,18 @@ func keyOf(f dialect.Format, setting string) string {
 	return root
 }
 
+// received is the agent's request, as it came in for a Claude plan.
+func (j *Job) received(c *candidate) []byte {
+	if c.login != "" && j.Received != nil {
+		return j.Received
+	}
+	return j.Body
+}
+
 func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, error) {
+	if c.login != "" {
+		return e.untouched(j, c)
+	}
 	r := j.Request
 	accepts := upstream.Accepts(c.e, c.m, c.format, e.State.learned(c.e, c.m, c.format))
 	var refused []string
@@ -140,22 +151,48 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 	if err != nil {
 		return nil, err
 	}
-	where := opts.Origin
-	if c.plain || bytes.Contains(body, []byte(`"d2r1_`)) || e.refused.any(where) {
-		body, err = dialect.For(c.format).StripReasoning(body, func(token string) bool {
-			if c.plain {
-				e.refused.add(where, token)
-				return false
-			}
-			return !dialect.Sealed(token) && !e.refused.has(where, token)
-		})
-		if err != nil {
-			return nil, err
-		}
+	if body, err = e.ownReasoning(body, c); err != nil {
+		return nil, err
 	}
 	slices.Sort(out.dropped)
 	out.body, out.raw, out.dropped = body, true, slices.Compact(out.dropped)
 	return &out, nil
+}
+
+// untouched is the request for a Claude plan: what Claude Code wrote, byte for
+// byte, unless the plan could not answer it.
+func (e *Engine) untouched(j *Job, c *candidate) (*prepared, error) {
+	body, set := j.received(c), map[string]any{}
+	if j.Request.Model != c.m.Model {
+		set["model"] = c.m.Model
+	}
+	if !j.Request.Stream { // or a stall would not show
+		set["stream"] = true
+	}
+	var err error
+	if len(set) > 0 {
+		if body, err = dialect.EditTop(body, set, nil); err != nil {
+			return nil, err
+		}
+	}
+	body, err = e.ownReasoning(body, c)
+	return &prepared{body: body, raw: true}, err
+}
+
+// ownReasoning leaves out earlier reasoning that the member would refuse,
+// because another one wrote it.
+func (e *Engine) ownReasoning(body []byte, c *candidate) ([]byte, error) {
+	where := dialect.Origin{Format: c.format, Endpoint: c.e.ID, Model: c.m.Model}
+	if !c.plain && !bytes.Contains(body, []byte(`"d2r1_`)) && !e.refused.any(where) {
+		return body, nil
+	}
+	return dialect.For(c.format).StripReasoning(body, func(token string) bool {
+		if c.plain {
+			e.refused.add(where, token)
+			return false
+		}
+		return !dialect.Sealed(token) && !e.refused.has(where, token)
+	})
 }
 
 const (
