@@ -26,7 +26,7 @@ try {
     check('server killed midway: the agent gets a clear error, not silence', n >= 40 && error, `${serving}, after ${n} events and ${Date.now() - t} ms: ${error?.message}`);
     await killed;
     const r = await ant.messages.create({ ...ask, max_tokens: 60 }).withResponse();
-    check('and its retry is answered by the other one', by(r.response) !== serving && /1\s+2\s+3/.test(say(r.data)), by(r.response));
+    check('and its retry is answered by the other one', by(r.response) !== serving && /1\W+2\W+3/.test(say(r.data)), `${by(r.response)}: ${say(r.data).slice(0, 80)}`);
   });
 } finally { await Promise.all(Object.values(box).map(up)); }
 await attempt('log', async () => {

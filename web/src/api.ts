@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient, QueryClient } from '@tanstack/react-query';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 export type Format = 'chat' | 'responses' | 'messages' | 'gemini';
 export type Fact = { v: unknown; source: 'catalog' | 'reported' | 'tested' | 'override' };
@@ -121,6 +121,34 @@ export function useAction() {
     }
   }, [qc]);
   return { busy, error, setError, run };
+}
+
+/**
+ * For settings that are saved as soon as they are changed. A change shows at once.
+ * Saves go out one after the other, each with everything changed so far, so that
+ * quick changes can't undo each other.
+ */
+export function useChanges<T extends object>(saved: T | undefined, send: (v: T) => Promise<unknown>) {
+  const { busy, error, run } = useAction();
+  const [draft, setDraft] = useState<Partial<T>>({});
+  const now = useRef({ saved, send, draft, count: 0, saving: false });
+  now.current.saved = saved;
+  now.current.send = send;
+  const change = async (c: Partial<T>) => {
+    const s = now.current;
+    s.count++;
+    setDraft(s.draft = { ...s.draft, ...c });
+    if (s.saving) return; // the loop below picks it up
+    s.saving = true;
+    for (let sent = 0, ok = true; ok && sent !== s.count;) {
+      sent = s.count;
+      ok = await run(async () => { await s.send({ ...s.saved!, ...s.draft }); return true; }) ?? false;
+    }
+    await new Promise((r) => setTimeout(r)); // until the page has what was saved, or the old value would flash up
+    s.saving = false;
+    setDraft(s.draft = {});
+  };
+  return { value: saved && { ...saved, ...draft }, change, busy, error };
 }
 
 const layers = ['catalog', 'reported', 'tested', 'override'] as const;

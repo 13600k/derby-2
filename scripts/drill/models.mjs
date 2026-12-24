@@ -6,4 +6,10 @@ for (const [id, members] of Object.entries(want)) {
   const r = await api('POST', '/models', { id, aliases: id === 'drill-ab' ? ['claude-drill'] : [], name: '', description: '', placement: 'order', stickiness: 'cache', hold_seconds: id === 'drill-large' ? 0 : 30, window: id === 'drill-large' ? 'largest' : 'smallest', members: members.map((x) => ({ ...x, id: '' })) });
   check(`model ${id}`, r.status === 200, JSON.stringify(r.body));
 }
+// Keys that earlier runs of revoke.mjs and keyboard.mjs left behind.
+for (const k of s.keys.filter((k) => ['drill revoke', 'keyboard only'].includes(k.name))) {
+  if (!k.revoked) await api('POST', `/keys/${k.id}/revoke`);
+  const r = await api('DELETE', `/keys/${k.id}`);
+  if (r.status !== 200) check(`remove the key ${k.name}`, false, JSON.stringify(r.body));
+}
 done();

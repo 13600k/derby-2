@@ -172,6 +172,47 @@ test('a Claude plan is set up without a key', async ({ page, rig }) => {
   await page.screenshot({ path: shot('plan-key-phone') });
 });
 
+test('the admin password changes only when it was typed the same twice', async ({ page, rig }) => {
+  await rig.api('POST', '/setup', { code: rig.code, password });
+  await signIn(page, rig);
+  await page.goto(`${rig.admin}/settings`);
+  const fresh = 'another password for tests';
+  await page.getByLabel('Current password').fill(password);
+  await page.getByLabel('New password', { exact: true }).fill(fresh);
+  await page.getByLabel('The new password again').fill(fresh + 's');
+  await page.getByRole('button', { name: 'Change password' }).click();
+  await expect(page.getByText('The two new passwords are different.')).toBeVisible();
+  await page.getByLabel('The new password again').fill(fresh);
+  await page.getByRole('button', { name: 'Change password' }).click();
+  await expect(page.getByText('Password changed.')).toBeVisible();
+  await rig.api('POST', '/login', { password: fresh });
+  await expect(rig.api('POST', '/login', { password })).rejects.toThrow('403');
+});
+
+test('quick changes to a model are all kept', async ({ page, rig }) => {
+  await populate(rig);
+  await signIn(page, rig);
+  await page.goto(`${rig.admin}/models/coder`);
+  const saves: string[] = [];
+  await page.route('**/api/models/coder', async (route) => { // a slow line to the router
+    saves.push(route.request().postData()!);
+    await new Promise((r) => setTimeout(r, 400));
+    await route.continue();
+  });
+  const stay = page.getByLabel('How long they stay there'), start = page.getByLabel('Where new conversations go');
+  await expect(stay).toHaveValue('cache');
+  await stay.focus();
+  await page.keyboard.type('Until');
+  await expect(stay).toHaveValue('session', { timeout: 200 }); // at once, not when the router has answered
+  await start.selectOption('load');
+  await page.getByLabel('When every member is resting').selectOption('60');
+  await expect(start).toHaveValue('load', { timeout: 200 });
+  await expect.poll(async () => { const m = (await rig.api<{ models: { id: string; stickiness: string; placement: string; hold_seconds: number }[] }>('GET', '/state')).models.find((x) => x.id === 'coder')!; return [m.stickiness, m.placement, m.hold_seconds].join(); }, { timeout: 8000 }).toBe('session,load,60');
+  await expect(stay).toHaveValue('session');
+  await expect(start).toHaveValue('load');
+  expect(saves.length).toBeLessThan(5);
+});
+
 test('the bundled font is really used', async ({ page, rig }) => {
   await page.goto(rig.admin);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();

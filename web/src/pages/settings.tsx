@@ -51,12 +51,13 @@ function Look() {
 }
 
 function Password() {
-  const { busy, error, run } = useAction();
-  const [old, setOld] = useState(''), [next, setNext] = useState(''), [done, setDone] = useState(false);
+  const { busy, error, setError, run } = useAction();
+  const [old, setOld] = useState(''), [next, setNext] = useState(''), [again, setAgain] = useState(''), [done, setDone] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setDone(false);
-    if (await run(() => call('POST', '/password', { old, new: next }))) { setOld(''); setNext(''); setDone(true); }
+    if (next !== again) return setError('The two new passwords are different.');
+    if (await run(() => call('POST', '/password', { old, new: next }))) { setOld(''); setNext(''); setAgain(''); setDone(true); }
   };
   return (
     <section><h2>Admin password</h2>
@@ -64,6 +65,7 @@ function Password() {
         <input type="text" name="username" autoComplete="username" value="admin" readOnly hidden />
         <Input label="Current password" type="password" value={old} onChange={setOld} required autoComplete="current-password" />
         <Input label="New password" type="password" value={next} onChange={setNext} required minLength={10} autoComplete="new-password" hint="At least 10 characters. Everyone else is signed out." />
+        <Input label="The new password again" type="password" value={again} onChange={setAgain} required autoComplete="new-password" />
       </div><Problem>{error}</Problem><p className="save"><Button type="submit" busy={busy}>Change password</Button><span role="status">{done && 'Password changed.'}</span></p></form>
     </section>
   );

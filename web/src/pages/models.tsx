@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
-import { call, enc, get, isPlan, known, useAction, type Fact, type Field as CapField, type Found, type Member, type Model, type Test, type View } from '../api';
+import { call, enc, get, isPlan, known, useAction, useChanges, type Fact, type Field as CapField, type Found, type Member, type Model, type Test, type View } from '../api';
 import { compact, count, formats, ms, num, percent, show, sources } from '../format';
 import { RequestTable } from './traffic';
 import { A, Button, Check, Condition, Confirm, Copy, Dialog, Empty, Field, Icon, Input, NumberInput, Page, Problem, Runner, Runners, Select, go, useShared } from '../ui';
@@ -109,11 +109,10 @@ const windows: [string, string, string][] = [
 
 export function ModelPage({ id }: { id: string }) {
   const { state } = useShared();
-  const { busy, error, run } = useAction();
+  const { busy: deleting, error: problem, run } = useAction();
   const [dialog, setDialog] = useState<'' | 'member' | 'edit' | 'delete'>(''), [editing, setEditing] = useState('');
-  const model = state.models.find((m) => m.id === id);
+  const { value: model, change: save, busy, error } = useChanges(state.models.find((m) => m.id === id), (m) => call('PUT', `/models/${enc(id)}`, m));
   if (!model) return <Page title="No such model"><p><A to="/models">See all models</A></p></Page>;
-  const save = (change: Partial<Model>) => run(() => call('PUT', `/models/${enc(id)}`, { ...model, ...change }));
   const swap = (i: number, j: number) => {
     const l = [...model.members];
     [l[i], l[j]] = [l[j]!, l[i]!];
@@ -167,7 +166,7 @@ export function ModelPage({ id }: { id: string }) {
 
       {dialog === 'member' && <AddMember model={model} onClose={() => setDialog('')} />}
       {dialog === 'edit' && <EditModel model={model} onClose={() => setDialog('')} onDelete={() => setDialog('delete')} />}
-      {dialog === 'delete' && <Confirm title={`Delete ${id}?`} action="Delete model" busy={busy} error={error} onClose={() => setDialog('')} onConfirm={async () => { if (await run(() => call('DELETE', `/models/${enc(id)}`))) go('/models'); }}><p>Agents that call it will get an error. Its endpoints and past requests stay.</p></Confirm>}
+      {dialog === 'delete' && <Confirm title={`Delete ${id}?`} action="Delete model" busy={deleting} error={problem} onClose={() => setDialog('')} onConfirm={async () => { if (await run(() => call('DELETE', `/models/${enc(id)}`))) go('/models'); }}><p>Agents that call it will get an error. Its endpoints and past requests stay.</p></Confirm>}
       {member && <MemberSettings model={model} member={member} onClose={() => setEditing('')} />}
     </Page>
   );
