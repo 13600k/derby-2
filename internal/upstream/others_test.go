@@ -177,3 +177,24 @@ func TestLongTextIsTooLong(t *testing.T) {
 		t.Errorf("got %v", e)
 	}
 }
+
+// stable-diffusion.cpp refuses names it was not started with, key or no key.
+func TestRefusedIsNotAWrongKey(t *testing.T) {
+	status, body := 403, `{"error":"Request origin is not allowed"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := client("").Detect(t.Context(), srv.URL, ""); err == nil || !strings.Contains(err.Error(), "Request origin is not allowed") || strings.Contains(err.Error(), "key") {
+		t.Errorf("got %v", err)
+	}
+	status, body = 401, `{}`
+	if _, err := client("").Detect(t.Context(), srv.URL, ""); err != errNoKey {
+		t.Errorf("got %v", err)
+	}
+	if _, err := client("").Detect(t.Context(), srv.URL, "wrong"); err != errKey {
+		t.Errorf("got %v", err)
+	}
+}

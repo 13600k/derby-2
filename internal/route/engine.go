@@ -345,7 +345,31 @@ func nobody(j *Job, lacking map[string]string) *dialect.APIError {
 			Message: "The model \"" + j.Model.ID + "\" is served by a Claude plan alone, which only Claude Code may use, with its own login. In Claude Code, put the router's key in ANTHROPIC_CUSTOM_HEADERS as \"x-derby2-key: <key>\", leave ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY unset, and sign in with /login."}
 	}
 	return &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Code: unsupported,
-		Message: "No member of \"" + j.Model.ID + "\" supports what this request needs: " + strings.Join(what, ", ") + "."}
+		Message: "No member of \"" + j.Model.ID + "\" supports what this request needs: " + strings.Join(what, ", ") + "." + instead(j)}
+}
+
+// instead names what the members do have, when a request asks for a format or
+// voice that none of them has.
+func instead(j *Job) string {
+	if j.Media == nil {
+		return ""
+	}
+	key, item := j.Media.Choice(func(key, item string) bool {
+		return !slices.ContainsFunc(j.Model.Members, func(m store.Member) bool { return !m.Caps().Lacks(key, item) })
+	})
+	if item == "" {
+		return ""
+	}
+	var have []string
+	for i := range j.Model.Members {
+		l, _ := j.Model.Members[i].Caps().List(key)
+		have = append(have, l...)
+	}
+	slices.Sort(have)
+	if have = slices.Compact(have); len(have) == 0 {
+		return ""
+	}
+	return " " + caps.Lookup(key).Label + ": " + strings.Join(have, ", ") + "."
 }
 
 // hold waits until a member may be free, and keeps the agent on the line.

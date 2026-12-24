@@ -137,7 +137,9 @@ be of that type.
   format in the request, speech comes in one that all members can make.
 - Pictures always come as data, never as links that expire.
 - The router never makes pictures to check a member. "Test it now" makes one.
-- whisper.cpp needs `--inference-path /v1/audio/transcriptions`.
+- whisper.cpp needs `--inference-path /v1/audio/transcriptions`. stable-diffusion.cpp
+  only answers to its IP address, unless you start it with `--cors-origins` and the
+  address the router uses, such as `http://gpu-box:8368`.
 
 ## Look after it
 

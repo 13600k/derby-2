@@ -109,7 +109,7 @@ func (c *Client) Detect(ctx context.Context, base, secret string) (*Detected, er
 			}
 			found, err := c.Models(ctx, e, secret)
 			if err != nil {
-				if first == nil || errors.Is(err, errKey) {
+				if first == nil || err == errKey || err == errNoKey {
 					first = err
 				}
 				continue
@@ -117,7 +117,7 @@ func (c *Client) Detect(ctx context.Context, base, secret string) (*Detected, er
 			return c.identify(ctx, e, secret, found), nil
 		}
 	}
-	if first == errKey {
+	if first == errKey || first == errNoKey {
 		return nil, first
 	}
 	// Some servers have no list of models, but answer all the same.
@@ -151,7 +151,10 @@ func (c *Client) identify(ctx context.Context, e *store.Endpoint, secret string,
 	return d
 }
 
-var errKey = errors.New("the key was not accepted")
+var (
+	errKey   = errors.New("the key was not accepted")
+	errNoKey = errors.New("it asks for a key")
+)
 
 // program recognises self-hosted servers by paths only they have.
 func (c *Client) program(ctx context.Context, e *store.Endpoint, secret string) string {
@@ -256,7 +259,7 @@ func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) (
 	case "gemini":
 		addr += "?pageSize=1000"
 	}
-	status, _, body, err := c.get(ctx, e, secret, addr)
+	status, h, body, err := c.get(ctx, e, secret, addr)
 	if err != nil {
 		var a *dialect.APIError
 		if errors.As(err, &a) {
@@ -265,8 +268,13 @@ func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) (
 		return nil, err
 	}
 	switch {
-	case status == 401 || status == 403 || status == 400 && strings.Contains(string(body), "API_KEY_INVALID"):
+	case status == 401 && secret == "":
+		return nil, errNoKey
+	case status == 401 || status == 400 && strings.Contains(string(body), "API_KEY_INVALID"):
 		return nil, errKey
+	case status == 403: // not always about the key, so its own words matter
+		why := strings.TrimSuffix(dialect.Classify(dialect.Chat, status, h, body).Message, ".")
+		return nil, fmt.Errorf("it refused the request with status 403: %s", why)
 	case status != 200:
 		return nil, fmt.Errorf("asking for its models gave status %d", status)
 	}

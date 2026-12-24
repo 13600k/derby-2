@@ -435,6 +435,28 @@ func (r *Request) Missing(s caps.Set) string {
 	return ""
 }
 
+// Choice returns the first format or voice in the request that lacks reports as
+// missing, and the capability that lists the ones there are.
+func (r *Request) Choice(lacks func(key, item string) bool) (key, item string) {
+	var all [][2]string
+	switch r.Service {
+	case caps.Transcriptions, caps.Translations:
+		all = [][2]string{{"transcript_formats", asks(r.Format)}}
+	case caps.Speaking:
+		if all = [][2]string{{"audio_formats", r.Format}}; r.fields["voice"].Kind() == '"' {
+			all = append(all, [2]string{"voices", r.text("voice")})
+		}
+	case caps.Images, caps.ImageEdits:
+		all = [][2]string{{"image_formats", r.Format}}
+	}
+	for _, c := range all {
+		if c[1] != "" && lacks(c[0], c[1]) {
+			return c[0], c[1]
+		}
+	}
+	return "", ""
+}
+
 func (r *Request) shorter() bool { return r.Dimensions > 0 && r.Dimensions != r.Usual }
 
 func (r *Request) size() (n int) {

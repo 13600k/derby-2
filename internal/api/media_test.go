@@ -206,3 +206,30 @@ func TestOthersAreListed(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// An agent that asks for a format nobody has should learn which ones there are.
+func TestErrorsNameWhatThereIs(t *testing.T) {
+	g := newOther(t)
+	g.edit(func(e *store.Edit) {
+		for i := range e.Models {
+			for j := range e.Models[i].Members {
+				o := caps.Set{}
+				o.Put("audio_formats", [][]string{{"wav", "pcm"}, {"wav", "flac"}}[j], caps.Override)
+				o.Put("voices", []string{"M2", "F2"}, caps.Override)
+				o.Put("image_formats", []string{"png"}, caps.Override)
+				if e.Models[i].Type != caps.Language {
+					e.Models[i].Members[j].Override = o
+				}
+			}
+		}
+	})
+	for _, c := range [][3]string{
+		{"/v1/audio/speech", `{"model":"my-speech","input":"Hi","response_format":"mp3"}`, "Audio formats: flac, pcm, wav."},
+		{"/v1/audio/speech", `{"model":"my-speech","input":"Hi","voice":"alloy"}`, "Voices: F2, M2."},
+		{"/v1/images/generations", `{"model":"my-image","prompt":"a horse","output_format":"webp"}`, "Picture formats: png."},
+	} {
+		if res, body := g.call("POST", c[0], c[1]); res.StatusCode != 400 || !strings.Contains(body, c[2]) {
+			t.Errorf("%s: %d %s", c[1], res.StatusCode, body)
+		}
+	}
+}

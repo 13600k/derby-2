@@ -1,10 +1,11 @@
 // Embeddings, reranking, transcription and speech with the servers of
 // compose.testrig-media.yml. It kills some, and swaps one for another model.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import OpenAI, { toFile } from 'openai';
-import { agents, api, attempt, check, done, keys, record, ssh, state, up } from './lib.mjs';
+import { host } from './env.mjs';
+import { agents, api, attempt, check, done, keys, record, sleep, ssh, state, up } from './lib.mjs';
 
 const box = (name) => `derby2-${name.replace(' ', '-').toLowerCase()}`;
 const want = {
@@ -33,6 +34,19 @@ s = await state();
 const member = (name) => s.models.flatMap((m) => m.members).find((m) => m.endpoint_id === endpoint(name).id);
 const rested = (...l) => Promise.all(l.map((n) => api('POST', `/endpoints/${endpoint(n).id}/clear`)));
 const kill = (...l) => ssh(`docker kill ${l.map(box).join(' ')}`);
+/** Kills a server the moment it works on something. The connection is open before, so that the kill isn't late. */
+const killBusy = async (name, start) => {
+  const p = spawn('ssh', [host, `echo set; read go; docker kill ${box(name)}`], { stdio: ['pipe', 'pipe', 'inherit'] });
+  await new Promise((r) => p.stdout.once('data', r));
+  const running = start().then((x) => x, (e) => e);
+  for (let i = 0; i < 400 && !(await state()).status[member(name).id].active; i++) await sleep(10);
+  await sleep(400);
+  p.stdin.end('go\n');
+  await new Promise((r) => p.once('close', r));
+  return running;
+};
+/** What the log says about each member that was tried. */
+const tries = async (r) => (await record(r.response.headers.get('x-request-id'))).detail.attempts.map((a) => `${a.name}: ${a.class || 'answered'}`).join(', ');
 const back = async (...l) => { await Promise.all(l.map((n) => up(box(n)))); await rested(...l); };
 const test = async (name) => (await api('POST', `/members/${member(name).id}/test`, {})).body;
 const by = (r) => s.endpoints.find((e) => e.id === s.models.flatMap((m) => m.members).find((m) => m.id === r.headers.get('x-derby2-member'))?.endpoint_id)?.name ?? r.headers.get('x-derby2-member');
@@ -43,6 +57,8 @@ const alike = (a, b) => { let d = 0, x = 0, y = 0; for (let i = 0; i < a.length;
 const file = `${tmpdir()}/derby2-drill.wav`;
 execFileSync('say', ['-o', file, '--data-format=LEI16@16000', 'The seven horses left the stable before sunrise.']);
 const audio = () => toFile(readFileSync(file), 'horses.wav');
+const long = `${tmpdir()}/derby2-drill-long.wav`; // a minute or more, and small
+execFileSync('say', ['-o', long, '--data-format=ulaw@8000', 'The seven horses left the stable before sunrise. They ran along the river until they reached the old mill. '.repeat(12)]);
 const rank = (documents, extra = {}) => ai.post('/rerank', { body: { model: 'drill-rerank', query: 'Which animal runs fast?', documents, ...extra } });
 
 await rested(...names);
@@ -83,20 +99,18 @@ try {
     check('/v1/models says what each is for', Object.entries(want).every(([id, [type]]) => m(id).derby2.type === type), JSON.stringify(m('drill-embed').derby2).slice(0, 250));
   });
   await attempt('a server dies', async () => {
-    const texts = Array.from({ length: 300 }, (_, i) => `Horse number ${i} came in at place ${i % 7}.`), whole = await embed(texts);
-    const running = embed(texts).then((x) => x, (e) => e);
-    await kill('embed A');
-    const got = await running, next = await embed(texts.slice(0, 5));
-    check('embed A killed during a batch of 300: every vector is right', got.all?.length === 300 && got.all.every((v, i) => alike(v, whole.all[i]) > 0.98), got.all ? by(got.response) : got.message);
-    check('and the next request goes to the other one', by(next.response) === 'embed B' && next.all.every((v, i) => alike(v, whole.all[i]) > 0.98), by(next.response));
-    const listening = ai.audio.transcriptions.create({ model: 'drill-listen', file: await audio() }).withResponse().catch((e) => e);
-    await kill('whisper A', 'speech A', 'rerank A');
-    const heard = await listening;
-    check('whisper A killed while it listens: the other one answers', /seven horses/i.test(heard.data?.text ?? ''), heard.data ? `${by(heard.response)}: ${heard.data.text}` : heard.message);
+    const texts = Array.from({ length: 60 }, (_, i) => `Horse number ${i} came in at place ${i % 7}. ` + 'It ran along the river and past the old mill. '.repeat(35)), whole = await embed(texts);
+    const got = await killBusy('embed A', () => embed(texts));
+    check('embed A killed in the middle of a batch: every vector is right', got.all?.length === texts.length && got.all.every((v, i) => alike(v, whole.all[i]) > 0.98), got.all ? by(got.response) : got.message);
+    const story = await tries(got);
+    check('and the log shows the switch', /^embed A: (?!answered).*embed B: answered$/.test(story), story);
+    const next = await embed(texts.slice(0, 5));
+    check('the next request goes to the other one at once', by(next.response) === 'embed B' && next.all.every((v, i) => alike(v, whole.all[i]) > 0.98), by(next.response));
+    const [heard] = await Promise.all([killBusy('whisper A', async () => ai.audio.transcriptions.create({ model: 'drill-listen', file: await toFile(readFileSync(long), 'long.wav') }).withResponse()), kill('speech A', 'rerank A')]);
+    const switched = heard.data ? await tries(heard) : heard.message;
+    check('whisper A killed while it listens: the other one answers', /horses/i.test(heard.data?.text ?? '') && /^whisper A: (?!answered).*whisper B: answered$/.test(switched), `${switched}: ${heard.data?.text.length} characters`);
     const [v, r] = await Promise.all([ai.audio.speech.create({ model: 'drill-speech', voice: 'F2', input: 'Seven horses.' }), rank(['A snail', 'A cheetah'])]);
     check('speech and reranking go on as well', by(v) === 'speech B' && r.results[0].index === 1, `${by(v)}, ${JSON.stringify(r.results[0])}`);
-    const log = await record(got.response?.headers.get('x-request-id') ?? next.response.headers.get('x-request-id'));
-    check('the log shows it', log.detail.used.texts > 0, JSON.stringify([log.detail.used, log.detail.attempts.map((a) => a.class || 'answered')]));
   });
   await attempt('the trap', async () => {
     await kill('embed B');
