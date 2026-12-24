@@ -76,7 +76,7 @@ func TestMessagesEncodeKeepsMeaning(t *testing.T) {
 // a conversation to come out the same when it grows.
 func TestEncodingIsStableAsItGrows(t *testing.T) {
 	r := decode(t, Messages, msgRequestBody)
-	for _, f := range []Format{Messages, Chat} {
+	for _, f := range []Format{Messages, Chat, Responses} {
 		short, _ := encode(t, f, &Request{Format: r.Format, System: r.System, Tools: r.Tools, Turns: r.Turns[:2]}, EncodeOptions{})
 		long, _ := encode(t, f, &Request{Format: r.Format, System: r.System, Tools: r.Tools, Turns: r.Turns}, EncodeOptions{})
 		key := map[Format]string{Messages: "messages", Chat: "messages", Responses: "input", Gemini: "contents"}[f]

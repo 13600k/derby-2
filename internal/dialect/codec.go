@@ -108,6 +108,8 @@ func For(f Format) Codec {
 		return messagesCodec{}
 	case Chat:
 		return chatCodec{}
+	case Responses:
+		return responsesCodec{}
 	}
 	return nil
 }
