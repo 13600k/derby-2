@@ -95,7 +95,7 @@ function Setup({ name, plain, onClose }: { name: string; plain?: string; onClose
   const key = plain ?? 'YOUR_KEY';
   const text: Record<string, string> = {
     claude: `export ANTHROPIC_BASE_URL=${base}\nexport ANTHROPIC_AUTH_TOKEN=${key}\nexport ANTHROPIC_MODEL=${model}\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL=${model}\nclaude`,
-    codex: `# ~/.codex/config.toml\nmodel = "${model}"\nmodel_provider = "derby2"\n\n[model_providers.derby2]\nname = "derby-2"\nbase_url = "${base}/v1"\nenv_key = "DERBY2_KEY"\nwire_api = "responses"\n\n# then, in your shell\n# export DERBY2_KEY=${key}`,
+    codex: `# ~/.codex/config.toml\nmodel = "${model}"\nmodel_provider = "derby2"\n\n[model_providers.derby2]\nname = "derby-2"\nbase_url = "${base}/v1"\nenv_key = "DERBY2_KEY"\nwire_api = "responses"\nmodel_catalog_url = "${base}/v1/models"\n\n# then, in your shell\n# export DERBY2_KEY=${key}`,
     openai: `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}/v1", api_key="${key}")\nreply = client.responses.create(model="${model}", input="Hello")\nprint(reply.output_text)`,
     anthropic: `from anthropic import Anthropic\n\nclient = Anthropic(base_url="${base}", api_key="${key}")\nreply = client.messages.create(\n    model="${model}",\n    max_tokens=1000,\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(reply.content)`,
     curl: `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "${model}", "messages": [{"role": "user", "content": "Hello"}]}'`,

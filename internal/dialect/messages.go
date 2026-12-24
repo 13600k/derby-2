@@ -360,6 +360,9 @@ func (messagesCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []strin
 		}
 		body["tools"] = tools
 	}
+	if len(r.HostedTools) > 0 {
+		o.accepts("tools.hosted")
+	}
 	for _, h := range r.HostedTools {
 		lost.add("tools." + h)
 	}

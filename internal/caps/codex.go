@@ -8,7 +8,8 @@ var effortHelp = map[string]string{
 }
 
 // CodexCatalog is the model list in the shape the Codex CLI asks for. Fields
-// follow ModelInfo in the Codex source; older versions need base_instructions.
+// follow ModelInfo in the Codex source. It leaves out base_instructions, because
+// Codex would use them in place of its own.
 func CodexCatalog(entries []Entry) []byte {
 	models := []obj{}
 	for i, e := range entries {
@@ -34,7 +35,7 @@ func CodexCatalog(entries []Entry) []byte {
 			"slug": e.ID, "display_name": name, "description": e.Description, "supported_reasoning_levels": levels,
 			// The current name of this shell is "unified_exec"; it still reads the
 			// old one, and older versions only know the old one.
-			"shell_type": "shell_command", "visibility": "list", "supported_in_api": true, "priority": i, "availability_nux": nil, "upgrade": nil, "base_instructions": "",
+			"shell_type": "shell_command", "visibility": "list", "supported_in_api": true, "priority": i, "availability_nux": nil, "upgrade": nil,
 			"supports_reasoning_summaries": m.Bool("reasoning"), "supports_reasoning_summary_parameter": m.Bool("reasoning"),
 			"support_verbosity": slices.Contains(m.List("settings"), "verbosity"), "default_verbosity": nil, "apply_patch_tool_type": nil,
 			"truncation_policy": obj{"mode": "tokens", "limit": 10000}, "supports_parallel_tool_calls": m.Bool("parallel_tool_calls"),

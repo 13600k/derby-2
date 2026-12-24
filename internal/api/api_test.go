@@ -399,6 +399,34 @@ func TestDeclaredSizeIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
+// TestToolsSurviveOwnServers: llama.cpp answers 200 to tool types it doesn't
+// know and leaves them out, so the router must send tools it does know, and
+// give the agent its own names back.
+func TestToolsSurviveOwnServers(t *testing.T) {
+	g := newRig(t, dialect.Responses)
+	g.edit(func(e *store.Edit) { e.Endpoints[0].Kind, e.Models[0].Members[0].Model = "llamacpp", "tool" })
+	const schema = `"parameters":{"type":"object","properties":{"path":{"type":"string"}}}`
+	for _, stream := range []bool{false, true} {
+		for name, c := range map[string]struct{ tool, sent, want string }{
+			"grouped": {`{"type":"namespace","name":"files","description":"d","tools":[{"type":"function","name":"open","strict":false,` + schema + `}]}`, `"name":"files__open"`, `"namespace":"files"`},
+			"custom":  {`{"type":"custom","name":"open","description":"d","format":{"type":"text"}}`, `"name":"open"`, `"custom_tool_call"`},
+		} {
+			res, body := g.call("POST", "/v1/responses", fmt.Sprintf(`{"model":"coder","stream":%v,"input":"Hi","tools":[%s,{"type":"web_search"}]}`, stream, c.tool))
+			seen := g.fakes[0].Requests()
+			sent := string(seen[len(seen)-1].Body)
+			if res.StatusCode != 200 || !strings.Contains(sent, c.sent) || strings.Contains(sent, `"type":"namespace"`) || strings.Contains(sent, `"type":"custom"`) || strings.Contains(sent, "web_search") {
+				t.Errorf("%s, stream %v: the server was sent %s", name, stream, sent)
+			}
+			if !strings.Contains(body, c.want) || !strings.Contains(body, `"name":"open"`) || strings.Contains(body, "files__open") {
+				t.Errorf("%s, stream %v: the agent got %s", name, stream, body)
+			}
+			if got := res.Header.Get("X-Derby2-Dropped"); !strings.Contains(got, "tools.web_search") {
+				t.Errorf("%s, stream %v: dropped %q", name, stream, got)
+			}
+		}
+	}
+}
+
 func TestNothingSecretGetsOut(t *testing.T) {
 	g := newRig(t, dialect.Messages, dialect.Chat)
 	g.edit(func(e *store.Edit) { e.SetSecret("a", "sk-wrong-secret-999") }) // a answers with an error that repeats the key

@@ -25,7 +25,13 @@ type prepared struct {
 
 // Settings that shape the whole conversation. When a member refuses one, the
 // request has to be written anew instead of patched.
-var structural = []string{"messages.system", "tools.custom", "tools.strict", "prefill"}
+var structural = []string{"messages.system", "tools.custom", "tools.namespace", "tools.hosted", "tools.strict", "prefill"}
+
+// renamed says whether the member was given other tools than the agent wrote, so
+// that its reply has to be written anew too.
+func renamed(refused []string) bool {
+	return slices.Contains(refused, "tools.custom") || slices.Contains(refused, "tools.namespace")
+}
 
 // keyOf maps a setting's name to the request key that holds it.
 func keyOf(f dialect.Format, setting string) string {
@@ -75,7 +81,7 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 			r.CacheKey = j.Identity.Session
 		}
 		body, dropped, err := codec.EncodeRequest(r, opts)
-		return &prepared{body: body, raw: c.format == j.Format, dropped: dropped}, err
+		return &prepared{body: body, raw: c.format == j.Format && !renamed(refused), dropped: dropped}, err
 	}
 
 	// Same format: change only what must change.
@@ -89,7 +95,7 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 			return nil, err
 		}
 		if len(r.Needs) == 0 && slices.ContainsFunc(refused, func(s string) bool { return slices.Contains(structural, s) }) {
-			return &prepared{body: body, raw: true, dropped: dropped}, nil
+			return &prepared{body: body, raw: !renamed(refused), dropped: dropped}, nil
 		}
 		var given, made map[string]jsontext.Value
 		if err := errors.Join(json.Unmarshal(j.Body, &given, jsontext.AllowInvalidUTF8(true)), json.Unmarshal(body, &made, jsontext.AllowInvalidUTF8(true))); err != nil {

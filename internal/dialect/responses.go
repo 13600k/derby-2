@@ -361,6 +361,12 @@ func (responsesCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []stri
 			setOrDrop(body, &lost, o, "parallel_tool_calls", *r.ParallelTools)
 		}
 	}
+	if slices.ContainsFunc(r.Tools, func(t Tool) bool { return t.Namespace != "" }) {
+		o.accepts("tools.namespace") // flattened either way; this says that it matters
+	}
+	if len(r.HostedTools) > 0 {
+		o.accepts("tools.hosted")
+	}
 	for _, h := range r.HostedTools {
 		lost.add("tools." + h)
 	}
