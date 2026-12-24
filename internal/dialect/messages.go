@@ -977,9 +977,14 @@ func (a *msgAggregator) Add(s SSE) error {
 	if err := unmarshal(s.Data, &e); err != nil {
 		return err
 	}
+	if a.message == nil && e.Type != "message_start" && e.Type != "ping" {
+		return badRequest("the member's reply had no start")
+	}
 	switch e.Type {
 	case "message_start":
-		a.message = e.Message
+		if a.message = e.Message; a.message == nil {
+			a.message = map[string]jsontext.Value{}
+		}
 		if raw := e.Message["usage"]; !isNull(raw) {
 			return unmarshal(raw, &a.usage)
 		}
@@ -987,9 +992,12 @@ func (a *msgAggregator) Add(s SSE) error {
 		if e.Index != len(a.blocks) {
 			return badRequest("the member sent content out of order")
 		}
+		if e.ContentBlock == nil {
+			return badRequest("the member sent a block without content")
+		}
 		a.blocks = append(a.blocks, &aggBlock{raw: e.ContentBlock, text: map[string]*strings.Builder{}})
 	case "content_block_delta":
-		if e.Index >= len(a.blocks) {
+		if e.Index < 0 || e.Index >= len(a.blocks) {
 			return badRequest("the member sent content out of order")
 		}
 		b := a.blocks[e.Index]

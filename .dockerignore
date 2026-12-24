@@ -1,0 +1,11 @@
+.git
+bin/*
+!bin/linux
+data
+docs
+test-results
+web/node_modules
+web/dist/assets
+web/dist/index.html
+web/e2e
+**/*.db*

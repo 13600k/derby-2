@@ -69,7 +69,7 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
           <ol className="attempts">{r.detail.attempts.map((a, i) => (
             <li key={i}><Runner endpoint={state.endpoints.find((e) => e.id === a.endpoint) ?? { id: '', name: a.name } as never} sub={<><span className="mono">{a.model}</span> over {formats[a.api] ?? a.api}</>} />
               <span>{a.class ? <span className="condition bad"><Icon name="stop" /><span>{reason(a.class)}{a.status > 0 && ` (${a.status})`}{a.message && <span className="sub">{a.message}</span>}</span></span> : <span>Answered</span>}</span>
-              <span className="r num">{a.first_token_ms > 0 && <>first token {ms(a.first_token_ms)}<br /></>}{ms(a.duration_ms)}</span></li>
+              <span className="r num">{ms(a.duration_ms)}{a.first_token_ms > 0 && <span className="sub">first token {ms(a.first_token_ms)}</span>}</span></li>
           ))}</ol>
           <dl className="facts">
             <div><dt>Model</dt><dd>{r.model || 'none'}</dd></div>

@@ -1,0 +1,39 @@
+# docker compose -f deploy/compose.yml up -d --build
+#
+# Both ports are only open to this computer unless you set DERBY2_BIND, for
+# example to the machine's Tailscale address. Don't put them on the internet:
+# the connection is not encrypted by the router itself.
+name: derby2
+
+services:
+  router:
+    image: derby2:latest
+    container_name: derby2-router
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        VERSION: ${DERBY2_VERSION:-dev}
+    ports:
+      - "${DERBY2_BIND:-127.0.0.1}:8420:8420" # agents
+      - "${DERBY2_BIND:-127.0.0.1}:8421:8421" # web UI
+    volumes:
+      - data:/data
+      - keys:/keys # the master key; back it up apart from the data
+    restart: unless-stopped
+    stop_grace_period: 10m30s # replies that are still running may finish
+    init: false
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 1g
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+volumes:
+  data:
+  keys:

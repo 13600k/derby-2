@@ -24,7 +24,7 @@ export function SignIn({ setup }: { setup: boolean }) {
       <form onSubmit={submit}>
         <h1>{setup ? 'Set up derby-2' : 'Sign in to derby-2'}</h1>
         {setup && <p>The setup code is in the log of the container. This shows it:</p>}
-        {setup && <pre className="line">docker logs derby2 2&gt;&amp;1 | grep code</pre>}
+        {setup && <pre className="line">docker logs derby2-router 2&gt;&amp;1 | grep code</pre>}
         {setup && <Input label="Setup code" value={code} onChange={setCode} autoFocus required autoComplete="off" placeholder="XXXX-XXXX-XXXX-XXXX" />}
         <input type="text" name="username" autoComplete="username" value="admin" readOnly hidden />
         <Input label={setup ? 'Choose a password' : 'Password'} type="password" value={password} onChange={setPassword} autoFocus={!setup} required minLength={setup ? 10 : 1}

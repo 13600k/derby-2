@@ -7,7 +7,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -442,9 +444,14 @@ func (x *exchange) limit(t store.Timers) time.Duration {
 	return seconds(quiet)
 }
 
-func (x *exchange) run(ctx context.Context) (*dialect.APIError, bool) {
+func (x *exchange) run(ctx context.Context) (fail *dialect.APIError, gone bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel() // hangs up on the member, whatever happened
+	defer func() {
+		if v := recover(); v != nil { // a reply this router can't cope with is the member's failure, so the next one is tried
+			fail, gone = unreadable(x.c.e.Name, v), false
+		}
+	}()
 
 	t := x.c.m.Timers.OrDefault()
 	x.progress = x.start
@@ -543,6 +550,11 @@ func read(ctx context.Context, body io.ReadCloser, out chan<- chunk) {
 			return
 		}
 	}
+}
+
+func unreadable(endpoint string, v any) *dialect.APIError {
+	slog.Error("a member's reply could not be handled; this is a fault in the router", "endpoint", endpoint, "panic", v, "stack", string(debug.Stack()))
+	return &dialect.APIError{Class: dialect.Server, Status: 502, Type: "api_error", Message: "The member sent a reply that the router could not read."}
 }
 
 func (x *exchange) broken(msg string) *dialect.APIError {
@@ -679,6 +691,11 @@ func (e *Engine) Watch(ctx context.Context, config func() *store.Config, every t
 			for _, c := range e.State.due(config()) {
 				go func() {
 					defer e.State.tested(c)
+					defer func() {
+						if v := recover(); v != nil {
+							e.State.Fail(c.e, c.m, unreadable(c.e.Name, v), e.State.now())
+						}
+					}()
 					ctx, cancel := context.WithTimeout(ctx, seconds(c.m.Timers.OrDefault().FirstToken))
 					defer cancel()
 					start := e.State.now()

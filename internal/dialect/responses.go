@@ -485,8 +485,8 @@ func encodeRespTurn(r *Request, o EncodeOptions, t Turn, lost *drops) ([]any, er
 				lost.add("earlier reasoning")
 				continue
 			}
-			if strings.HasPrefix(token, "{") { // the member's own item
-				out = append(out, jsontext.Value(token))
+			if own, ok := tokenJSON(token, '{'); ok { // the member's own item
+				out = append(out, own)
 				continue
 			}
 			item := obj{"type": "reasoning", "encrypted_content": token, "summary": []obj{}}

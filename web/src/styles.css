@@ -307,7 +307,6 @@ fieldset { display: grid; gap: 8px; }
   .steps li .button { grid-column: 2; justify-self: start; }
   .attempts { grid-template-columns: minmax(0, 1fr); }
   .attempts .r { text-align: left; }
-  .attempts br { display: none; }
   .sheet .body { padding-inline: 16px; }
   .sheet > header { padding-left: 16px; }
   .sheet footer { padding-inline: 16px; }

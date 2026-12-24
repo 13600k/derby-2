@@ -154,6 +154,18 @@ func argsObject(args string) jsontext.Value {
 	return marshal(obj{"input": args})
 }
 
+// tokenJSON returns a reasoning token that is itself JSON of the given kind.
+// Agents send tokens back, so the text can be anything.
+func tokenJSON(token string, kind jsontext.Kind) (jsontext.Value, bool) {
+	v := jsontext.Value(token)
+	if len(v) == 0 || jsontext.Kind(v[0]) != kind || CheckDepth(v, maxTokenDepth) != nil || !v.IsValid(lenientText) {
+		return nil, false
+	}
+	return v, true
+}
+
+const maxTokenDepth = 100
+
 func compact(v jsontext.Value) string {
 	c := v.Clone()
 	if c.Compact(lenientText) != nil {

@@ -70,7 +70,7 @@ export function Traffic({ buckets, step, metric }: { buckets: Bucket[]; step: nu
                 const base = to + h;
                 return <path key={s.name} fill={s.color} d={`M${x} ${base}V${to + r}q0 ${-r} ${r} ${-r}H${x + bar - r}q${r} 0 ${r} ${r}V${base}z`} />;
               })}
-              {i % every === 0 && <text x={left + (i + 0.5) * band} y={height - 6} textAnchor={i === 0 ? 'start' : 'middle'}>{label(k.at)}</text>}</g>;
+              {i % every === 0 && (i === 0 || (i + 0.5) * band + 30 <= plot) && <text x={left + (i + 0.5) * band} y={height - 6} textAnchor={i === 0 ? 'start' : 'middle'}>{label(k.at)}</text>}</g>;
             })}
           </svg>
         )}

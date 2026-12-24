@@ -555,11 +555,12 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 			switch b.Kind {
 			case KindThinking:
 				text, token, _, ok := o.reasoning(r, Chat, b.Thinking)
+				details, own := tokenJSON(token, '[')
 				switch {
 				case !ok:
 					lost.add("earlier reasoning")
-				case strings.HasPrefix(token, "["):
-					m["reasoning_details"] = jsontext.Value(token)
+				case own:
+					m["reasoning_details"] = details
 				case token == "reasoning":
 					m["reasoning"] = text
 				default:
