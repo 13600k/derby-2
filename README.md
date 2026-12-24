@@ -55,9 +55,39 @@ LM Studio server, or anything else that is OpenAI-compatible.
   replies an agent asks the Responses API to store: the router keeps those
   encrypted for 7 days. You can turn that off in the settings.
 - **A reply that breaks off midway ends in an error.** The agent has to send that
-  turn again, and it then goes to a healthy member.
+  turn again, and it then goes to a healthy member. Servers in one cache group can
+  finish each other's replies instead.
 - **A restart signs you out** of the web UI. Agents' running replies get up to 10
   minutes to finish first.
+
+## Your own servers
+
+**Move conversations without reading them again.** Start llama.cpp servers with
+the same model file and version, let them share a folder, and give their endpoints
+the same **cache group**:
+
+    llama-server -m model.gguf --slot-save-path /cache --cache-ram 1024 ...
+
+When a conversation changes servers, the router saves its KV cache on the first
+and loads it on the second. If the first server crashes midway through a reply,
+another one in the group can finish it. For conversations to survive a crash
+between turns with their cache, turn on "Save every conversation after each turn".
+
+- The files in the folder contain what was said. Whoever can read it can read them.
+- They take at most 10 GB per group, which you can change in the settings.
+- In a container, keep `--cache-ram` well below the memory limit. llama.cpp uses up
+  to 8 GB for it by default, and Docker kills the server when it goes over.
+- For vLLM and SGLang, point the servers at one cache store yourself, such as
+  LMCache. The router then prefers servers of the same group.
+
+**Full servers have a queue.** The router knows how many requests a llama.cpp
+server runs at once; for others, set it on the member. When all are busy, main
+agents go before their subagents, and conversations take turns.
+
+**Members with different context windows.** Agents are told the smallest one. If
+you choose "The largest" on the model's page, a smaller member summarises the
+earlier turns when it has to step in. What the user wrote in short messages is kept
+word for word. The rest is as good as the model that summarises it.
 
 ## Look after it
 
@@ -75,5 +105,6 @@ Go 1.27 and Node 24.
     make test     # needs `make ui` once
 
 - [Design](docs/superpowers/specs/2026-12-23-derby-2-design.md)
-- [Stage 1 report](docs/stage-1-report.md): what was tested, and what was not
+- [Stage 1 report](docs/stage-1-report.md) and
+  [stage 2 report](docs/stage-2-report.md): what was tested, and what was not
 - [Drills](scripts/drill/README.md) against a deployed router

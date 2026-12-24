@@ -97,5 +97,5 @@
 
 ### Task 8: Deploy and drill
 
-- [ ] On hightide with a shared folder: time a planned move and a crash with and without saved caches; two agents competing for one slot; a 20,000-token conversation moving to the 8,192-token server; a reply cut off and continued.
-- [ ] Write `docs/stage-2-report.md`, commit, report.
+- [x] On hightide with a shared folder: time a planned move and a crash with and without saved caches; two agents competing for one slot; a 20,000-token conversation moving to the 8,192-token server; a reply cut off and continued.
+- [x] Write `docs/stage-2-report.md`, commit, report.
