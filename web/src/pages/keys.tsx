@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { call, useAction, type Key, type Limits } from '../api';
+import { call, isPlan, useAction, type Key, type Limits } from '../api';
 import { ago, compact, moment, money, num } from '../format';
 import { A, Button, Check, Code, Confirm, Copy, Dialog, Empty, Input, NumberInput, Page, Problem, Segments, Select, useShared } from '../ui';
 
@@ -86,15 +86,18 @@ export function EditKey({ k, onClose, onMade }: { k?: Key; onClose: () => void; 
 }
 export const loopHint = (l: string) => ({ flag: 'The request goes through and is marked in the log.', note: 'The router adds a note to the end of the conversation, so the agent can change course.', stop: 'The agent gets an error that says why.' })[l];
 
-const tools: [string, string][] = [['claude', 'Claude Code'], ['codex', 'Codex'], ['openai', 'OpenAI SDK'], ['anthropic', 'Anthropic SDK'], ['curl', 'curl']];
+const tools: [string, string][] = [['claude', 'Claude Code'], ['plan', 'Claude Code with a plan'], ['codex', 'Codex'], ['openai', 'OpenAI SDK'], ['anthropic', 'Anthropic SDK'], ['curl', 'curl']];
 
 function Setup({ name, plain, onClose }: { name: string; plain?: string; onClose: () => void }) {
   const { state } = useShared();
-  const [tool, setTool] = useState('claude'), [model, setModel] = useState(state.models[0]?.id ?? 'MODEL');
+  const plans = state.models.filter((m) => m.members.some((x) => isPlan(state.endpoints.find((e) => e.id === x.endpoint_id))));
+  const [tool, setTool] = useState('claude'), [chosen, setModel] = useState('');
+  const usable = tool === 'plan' ? plans : state.models, model = usable.find((m) => m.id === chosen)?.id ?? usable[0]?.id ?? 'MODEL';
   const base = (state.settings.public_url || `${location.protocol}//${location.hostname}:8420`).replace(/\/+$/, '').replace(/\/v1$/, '');
   const key = plain ?? 'YOUR_KEY';
   const text: Record<string, string> = {
     claude: `export ANTHROPIC_BASE_URL=${base}\nexport ANTHROPIC_AUTH_TOKEN=${key}\nexport ANTHROPIC_MODEL=${model}\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL=${model}\nclaude`,
+    plan: `export ANTHROPIC_BASE_URL=${base}\nexport ANTHROPIC_CUSTOM_HEADERS="x-derby2-key: ${key}"\nunset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY\nclaude --model ${model}`,
     codex: `# ~/.codex/config.toml\nmodel = "${model}"\nmodel_provider = "derby2"\n\n[model_providers.derby2]\nname = "derby-2"\nbase_url = "${base}/v1"\nenv_key = "DERBY2_KEY"\nwire_api = "responses"\nmodel_catalog_url = "${base}/v1/models"\n\n# then, in your shell\n# export DERBY2_KEY=${key}`,
     openai: `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}/v1", api_key="${key}")\nreply = client.responses.create(model="${model}", input="Hello")\nprint(reply.output_text)`,
     anthropic: `from anthropic import Anthropic\n\nclient = Anthropic(base_url="${base}", api_key="${key}")\nreply = client.messages.create(\n    model="${model}",\n    max_tokens=1000,\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(reply.content)`,
@@ -104,9 +107,10 @@ function Setup({ name, plain, onClose }: { name: string; plain?: string; onClose
     <Dialog wide title={plain ? `${name} is ready` : `Use ${name}`} onClose={onClose}>
       <div className="body">
         {plain ? <><p>Copy the key now. It is not shown again.</p><div className="secret"><code>{plain}</code><Copy text={plain} label="Copy key" /></div></> : <p>Put the key where it says YOUR_KEY. If you no longer have it, create a new one.</p>}
-        <div className="heading"><Segments label="Tool" value={tool} onChange={setTool} options={tools} />
-          {state.models.length > 1 && <Select bare label="Model" value={model} onChange={setModel} options={state.models.map((m) => [m.id, m.id])} />}</div>
+        <div className="heading"><Segments label="Tool" value={tool} onChange={setTool} options={tools.filter(([t]) => t !== 'plan' || plans.length > 0)} />
+          {usable.length > 1 && <Select bare label="Model" value={model} onChange={setModel} options={usable.map((m) => [m.id, m.id])} />}</div>
         <Code>{text[tool]!}</Code>
+        {tool === 'plan' && <p className="hint">Claude Code has to be signed in to your plan. If it isn’t, type <span className="mono">/login</span> in it once.</p>}
         {!state.settings.public_url && <p className="hint">The address is a guess from the one you use now. You can set the right one under <A to="/settings" onClick={onClose}>Settings</A>.</p>}
       </div>
       <footer><Button kind="main" onClick={onClose}>Done</Button></footer>

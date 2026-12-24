@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
-import { call, enc, get, known, useAction, type Fact, type Field as CapField, type Found, type Member, type Model, type Test, type View } from '../api';
+import { call, enc, get, isPlan, known, useAction, type Fact, type Field as CapField, type Found, type Member, type Model, type Test, type View } from '../api';
 import { compact, count, formats, ms, num, percent, show, sources } from '../format';
 import { RequestTable } from './traffic';
 import { A, Button, Check, Condition, Confirm, Copy, Dialog, Empty, Field, Icon, Input, NumberInput, Page, Problem, Runner, Runners, Select, go, useShared } from '../ui';
@@ -25,7 +25,7 @@ export function Offers({ endpoint, chosen, onChoose }: { endpoint: string; chose
           const size = m.reported.context_window?.v;
           return <button key={m.id} type="button" aria-pressed={m.id === chosen} onClick={() => onChoose(m.id)}><span className="mono">{m.id}</span>{typeof size === 'number' && <span className="faint num">{compact(size)} context</span>}</button>;
         })}
-        {filter.trim() && !all.some((m) => m.id === filter.trim()) && <button type="button" aria-pressed={chosen === filter.trim()} onClick={() => onChoose(filter.trim())}>Use “<span className="mono">{filter.trim()}</span>” as typed</button>}
+        {filter.trim() && !all.some((m) => m.id === filter.trim()) && <button type="button" aria-pressed={chosen === filter.trim()} onClick={() => onChoose(filter.trim())}><span>Use “<span className="mono">{filter.trim()}</span>” as typed</span></button>}
       </div>
       {hits.length > 60 && <p className="hint">{num(hits.length - 60)} more. Search to narrow the list.</p>}
     </div>
@@ -42,7 +42,8 @@ function EndpointChoice({ value, onChange }: { value: string; onChange: (v: stri
 export function NewModel({ onClose, endpoint, offer }: { onClose: () => void; endpoint?: string; offer?: string }) {
   const { state } = useShared();
   const { busy, error, setError, run } = useAction();
-  const [id, setId] = useState(''), [ep, setEp] = useState(endpoint ?? state.endpoints[0]?.id ?? ''), [pick, setPick] = useState(offer ?? '');
+  const [typed, setId] = useState<string>(), [ep, setEp] = useState(endpoint ?? state.endpoints[0]?.id ?? ''), [pick, setPick] = useState(offer ?? '');
+  const plan = isPlan(state.endpoints.find((e) => e.id === ep)), id = typed ?? (plan ? pick : '');
   if (!state.endpoints.length) return <Dialog title="Make a model" onClose={onClose}><div className="body"><p>A model needs an endpoint that serves it. Add one first.</p></div><footer><A to="/endpoints?add" className="button main">Add endpoint</A></footer></Dialog>;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -53,7 +54,7 @@ export function NewModel({ onClose, endpoint, offer }: { onClose: () => void; en
   return (
     <Dialog title="Make a model" onClose={onClose}>
       <form onSubmit={submit}><div className="body">
-        <Input label="Name your agents will use" value={id} onChange={setId} autoFocus required placeholder="coder" hint="Agents send this as the model. You can move it to other endpoints later without telling them." />
+        <Input label="Name your agents will use" value={id} onChange={setId} autoFocus required placeholder="coder" hint={plan ? 'Claude Code asks for Anthropic’s own names, so keep this one. Make a model for each name you use.' : 'Agents send this as the model. You can move it to other endpoints later without telling them.'} />
         <EndpointChoice value={ep} onChange={(v) => { setEp(v); setPick(''); }} />
         {offer && ep === endpoint ? <p>Served by <span className="mono">{offer}</span>.</p> : <Offers endpoint={ep} chosen={pick} onChoose={setPick} />}
         <Problem>{error}</Problem>
@@ -187,7 +188,7 @@ function Told({ model }: { model: Model }) {
   const main = ['context_window', 'max_output_tokens', 'input_modalities', 'tools', 'parallel_tool_calls', 'structured_output', 'reasoning', 'reasoning_efforts', 'prompt_cache', 'price_input', 'price_output'];
   const rows = state.fields.filter((f) => (all || main.includes(f.key)) && (all || now.values[f.key] !== undefined || model.members.some((m) => facts.get(m.id)![f.key])));
   let group = '';
-  const untested = model.members.filter((m) => m.enabled && facts.get(m.id)!.tools === undefined);
+  const untested = model.members.filter((m) => m.enabled && facts.get(m.id)!.tools === undefined && !isPlan(state.endpoints.find((e) => e.id === m.endpoint_id)));
   return (
     <section>
       <div className="heading"><h2>What agents are told</h2><Button kind="quiet" onClick={() => setAll(!all)}>{all ? 'Show the main ones' : `Show all ${state.fields.length}`}</Button></div>
@@ -295,7 +296,7 @@ function MemberSettings({ model, member, onClose }: { model: Model; member: Memb
     <Dialog wide title={<Runner endpoint={e} sub={<span className="mono">{member.model}</span>} />} onClose={onClose}>
       <div className="body">
         <div className="bar"><Condition s={s} detail />
-          <Button busy={test.busy} onClick={async () => setResult(await test.run(() => call('POST', `/members/${member.id}/test`)))}>{test.busy ? 'Testing, up to a minute' : 'Test it now'}</Button></div>
+          {isPlan(e) ? <span className="hint">Only Claude Code can test a plan. Send something from it, and the result shows here.</span> : <Button busy={test.busy} onClick={async () => setResult(await test.run(() => call('POST', `/members/${member.id}/test`)))}>{test.busy ? 'Testing, up to a minute' : 'Test it now'}</Button>}</div>
         <Problem>{test.error || (result && !result.works && result.problem)}</Problem>
         {result?.works && <ul className="tests" aria-label="Test results">{result.tests.map((t) => <li key={t.name} className={t.result}><Icon name={t.result === 'yes' ? 'check' : t.result === 'no' ? 'stop' : 'look'} /><span>{t.name} {testNames[t.result]}{t.detail && <span className="sub">{t.detail}</span>}</span></li>)}</ul>}
         {(m.rejects.length > 0 || (s?.learned.length ?? 0) > 0) && <p className="hint">Settings it does not accept, which the router leaves out: <span className="mono">{[...new Set([...m.rejects, ...(s?.learned ?? [])])].join(', ')}</span></p>}

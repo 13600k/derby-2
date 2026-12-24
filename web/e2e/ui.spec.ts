@@ -127,6 +127,51 @@ for (const [size, width] of [['wide', 1440], ['phone', 390]] as const) for (cons
   });
 }
 
+test('a Claude plan is set up without a key', async ({ page, rig }) => {
+  const shot = (name: string) => join(import.meta.dirname, `../../test-results/shots/${name}.png`);
+  await rig.api('POST', '/setup', { code: rig.code, password });
+  await signIn(page, rig);
+  await page.goto(`${rig.admin}/endpoints?add`);
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Provider').selectOption('claude-code');
+  await expect(dialog.getByLabel('Key')).toHaveCount(0);
+  await expect(dialog).toContainText('never stores');
+  await page.screenshot({ path: shot('plan-add') });
+  await dialog.getByRole('button', { name: 'Add endpoint' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Claude plan');
+  await expect(page.locator('dl.facts')).toContainText('Claude Code’s own login');
+
+  await page.getByLabel('The endpoint’s model').fill('claude-sonnet-5-6');
+  await page.getByRole('button', { name: /claude-sonnet-5-6/ }).first().click();
+  await expect(dialog.getByLabel('Name your agents will use')).toHaveValue('claude-sonnet-5-6');
+  await page.screenshot({ path: shot('plan-model') });
+  await dialog.getByRole('button', { name: 'Make model' }).click();
+  await page.getByRole('button', { name: /^Settings for Claude plan/ }).click();
+  await expect(dialog).toContainText('Only Claude Code can test');
+  await expect(dialog.getByRole('button', { name: 'Test it now' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  await page.goto(`${rig.admin}/endpoints`);
+  await page.getByRole('link', { name: /Claude plan/ }).click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await expect(dialog.getByLabel('Address')).toHaveCount(0);
+  await dialog.getByLabel('Name').fill('My plan');
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('My plan');
+
+  await page.goto(`${rig.admin}/keys?add`);
+  await dialog.getByLabel('Name').fill('Laptop');
+  await dialog.getByRole('button', { name: 'Create key' }).click();
+  await dialog.getByRole('button', { name: 'Claude Code with a plan' }).click();
+  const code = dialog.locator('pre');
+  await expect(code).toContainText(/ANTHROPIC_CUSTOM_HEADERS="x-derby2-key: d2_/);
+  await expect(code).toContainText('unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY');
+  await expect(code).toContainText('claude --model claude-sonnet-5-6');
+  await page.screenshot({ path: shot('plan-key') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: shot('plan-key-phone') });
+});
+
 test('the bundled font is really used', async ({ page, rig }) => {
   await page.goto(rig.admin);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();

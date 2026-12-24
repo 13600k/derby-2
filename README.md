@@ -60,6 +60,33 @@ LM Studio server, or anything else that is OpenAI-compatible.
 - **A restart signs you out** of the web UI. Agents' running replies get up to 10
   minutes to finish first.
 
+## Your Claude plan
+
+Claude Code can keep using your Pro or Max plan through the router. When the
+plan's limit is used up, the model's next member goes on with the conversation.
+
+1. Add an endpoint of the type "Claude plan, for Claude Code only". It needs no key.
+2. Make a model from it and keep Anthropic's name, such as `claude-sonnet-5-6`,
+   because Claude Code asks for that. Make one for each name you use.
+3. Add another member to each model, with a key of its own. It answers when the
+   plan can't.
+4. Sign in to Claude Code with `/login`, and start it like this:
+
+       export ANTHROPIC_BASE_URL=http://your-router:8420
+       export ANTHROPIC_CUSTOM_HEADERS="x-derby2-key: d2_..."
+       unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
+       claude --model claude-sonnet-5-6
+
+- Only Claude Code can use the plan. Other agents get the other members.
+- The login goes to `api.anthropic.com` and nowhere else. It is never stored or
+  logged. It does travel through the router, so use HTTPS or a private network
+  such as Tailscale.
+- The router sends nothing of its own on the plan: no tests and no summaries.
+- Anthropic [describes this setup](https://code.claude.com/docs/en/llm-gateway),
+  but doesn't say whether a gateway may go on with another provider. It also
+  [doesn't allow](https://code.claude.com/docs/en/legal-and-compliance) serving
+  other people from your plan.
+
 ## Your own servers
 
 **Move conversations without reading them again.** Start llama.cpp servers with

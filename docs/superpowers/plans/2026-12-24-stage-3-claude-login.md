@@ -52,12 +52,12 @@ The user has a Claude Pro plan and no other account (2026-12-24). So:
 
 **Files:** modify `internal/store/config.go`, `internal/upstream/{kinds,client,detect}.go`, `internal/route/{choose,engine,prepare,shorten,side,state}.go`, `internal/api/{server,llm}.go`, `internal/admin/{server,catalog}.go`, `internal/dialect/errors.go`; test `internal/api/login_test.go`.
 
-- [ ] Tests for every constraint and every line of the review focus.
-- [ ] Implement, test with `-race`, commit.
+- [x] Tests for every constraint and every line of the review focus.
+- [x] Implement, test with `-race`, commit.
 
 ### Task 2: Web UI
 
-- [ ] Add endpoint without a key and with an explanation. Model names prefilled, because Claude Code uses Anthropic's. Setup text for Claude Code with a plan. Browser test.
+- [x] Add endpoint without a key and with an explanation. Model names prefilled, because Claude Code uses Anthropic's. Setup text for Claude Code with a plan. Browser test.
 
 ### Task 3: Deploy and try
 

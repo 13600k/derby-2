@@ -9,6 +9,8 @@ export type Endpoint = {
   id: string; name: string; kind: string; base_url: string; formats: Format[]; auth: string;
   secret_hint: string; headers: Record<string, string>; enabled: boolean; tested: boolean; cache_group: string; save_every_turn: boolean;
 };
+/** Whether it is a Claude plan, which Claude Code uses with its own login. */
+export const isPlan = (e?: Endpoint) => e?.auth === 'agent';
 export type Timers = { connect: number; first_token: number; thinking: number; gap: number };
 export type Member = {
   id: string; endpoint_id: string; model: string; enabled: boolean; max_concurrent: number; slots: number; format: Format | '';

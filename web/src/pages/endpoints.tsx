@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
-import { call, enc, useAction, type Detected, type Endpoint, type Format, type State } from '../api';
+import { call, enc, isPlan, useAction, type Detected, type Endpoint, type Format, type State } from '../api';
 import { count, formats, num, size } from '../format';
 import { worst } from './overview';
 import { NewModel, Offers, newMember } from './models';
@@ -26,7 +26,7 @@ export function Endpoints({ add }: { add: boolean }) {
                 <td><A to={`/endpoints/${e.id}`} className="title"><Runner endpoint={e} sub={<span className="mono">{e.base_url.replace(/^https?:\/\//, '')}</span>} dim={!e.enabled} /></A></td>
                 <td>{!e.enabled ? <span className="faint">Switched off</span> : s ? <Condition s={s} /> : <span className="faint">Not in use</span>}{!answered(state, e) && <span className="sub">Not tested live yet</span>}</td>
                 <td className="wide">{kind(e.kind)}</td>
-                <td className="wide">{e.secret_hint ? <span className="mono">{e.secret_hint}</span> : <span className="faint">none</span>}</td>
+                <td className="wide">{e.secret_hint ? <span className="mono">{e.secret_hint}</span> : <span className="faint">{isPlan(e) ? 'Claude Code’s login' : 'none'}</span>}</td>
                 <td>{used.length ? used.map((m, i) => <span key={m.id}>{i > 0 && ', '}<A to={`/models/${enc(m.id)}`}>{m.id}</A></span>) : <span className="faint">nothing yet</span>}</td>
               </tr>
             );
@@ -46,11 +46,17 @@ function AddEndpoint({ onClose }: { onClose: () => void }) {
   const look = useAction(), save = useAction();
   const [kind, setKind] = useState('anthropic'), [address, setAddress] = useState(''), [secret, setSecret] = useState('');
   const [found, setFound] = useState<Detected>(), [warning, setWarning] = useState(''), [name, setName] = useState('');
-  const known = state.kinds.find((k) => k.id === kind && k.base_url), own = !known;
+  const known = state.kinds.find((k) => k.id === kind && k.base_url), own = !known, plan = known?.auth === 'agent';
   const label = (id: string) => state.kinds.find((k) => k.id === id)?.name ?? id;
   const free = (n: string) => { let out = n; for (let i = 2; state.endpoints.some((e) => e.name.toLowerCase() === out.toLowerCase()); i++) out = `${n} ${i}`; return out; };
   const find = async (e: FormEvent) => {
     e.preventDefault();
+    if (plan) {
+      const { id, base_url, formats, auth } = known;
+      const r = await look.run(() => call<{ id: string }>('POST', '/endpoints', { name: free('Claude plan'), kind: id, base_url, formats, auth, enabled: true }));
+      if (r) go(`/endpoints/${r.id}`);
+      return;
+    }
     const r = await look.run(() => call<{ found: Detected; problem?: string }>('POST', '/detect', { address: known ? known.base_url : address, secret }));
     if (!r) return;
     const f = { ...r.found, kind: known ? known.id : r.found.kind };
@@ -70,9 +76,12 @@ function AddEndpoint({ onClose }: { onClose: () => void }) {
       <form onSubmit={find}><div className="body">
         <Select label="Provider" value={kind} onChange={setKind} options={[['', 'My own server, or another address'], ...state.kinds.filter((k) => k.base_url).map((k): [string, string] => [k.id, k.name])]} />
         {own && <Input label="Address" value={address} onChange={setAddress} required autoFocus placeholder="http://gpu-box:8000" hint="vLLM, SGLang, llama.cpp, Ollama, LM Studio and anything that speaks OpenAI’s, Anthropic’s or Gemini’s API." />}
-        <Input label="Key" type="password" value={secret} onChange={setSecret} required={!own} autoComplete="off" placeholder={own ? 'Leave empty if it needs none' : ''} hint="Stored encrypted. It is never shown again, not even here." />
+        {plan ? <>
+          <p>For your own Claude Code, signed in with Pro, Max or another plan. It sends its login with each request, and the router passes both on to Anthropic unchanged. When the plan’s limit is used up, the model’s next member answers.</p>
+          <p>The router never stores the login, and other agents can’t use this endpoint. The login does travel through the router, so reach it over HTTPS or a private network such as Tailscale.</p>
+        </> : <Input label="Key" type="password" value={secret} onChange={setSecret} required={!own} autoComplete="off" placeholder={own ? 'Leave empty if it needs none' : ''} hint="Stored encrypted. It is never shown again, not even here." />}
         <Problem>{look.error}</Problem>
-      </div><footer><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={look.busy}>{look.busy ? 'Looking' : 'Look it up'}</Button></footer></form>
+      </div><footer><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={look.busy}>{plan ? 'Add endpoint' : look.busy ? 'Looking' : 'Look it up'}</Button></footer></form>
     </Dialog>
   );
   return (
@@ -104,9 +113,9 @@ export function EndpointPage({ id }: { id: string }) {
         <div><dt>Condition</dt><dd>{!e.enabled ? 'Switched off' : s ? <Condition s={s} detail /> : 'Not in use'}</dd></div>
         <div><dt>Type</dt><dd>{state.kinds.find((k) => k.id === e.kind)?.name ?? e.kind}</dd></div>
         <div><dt>Speaks</dt><dd>{e.formats.map((f) => formats[f]).join(', ')}</dd></div>
-        <div><dt>Key</dt><dd>{e.secret_hint ? <span className="mono">{e.secret_hint}</span> : 'none'}</dd></div>
+        <div><dt>Key</dt><dd>{e.secret_hint ? <span className="mono">{e.secret_hint}</span> : isPlan(e) ? 'Claude Code’s own login, never stored' : 'none'}</dd></div>
         {e.cache_group && <div><dt>Shared cache</dt><dd><Shared e={e} /></dd></div>}
-        <div><dt>Tested live</dt><dd>{answered(state, e) ? 'Yes' : 'Not yet. Open one of its members and test it.'}</dd></div>
+        <div><dt>Tested live</dt><dd>{answered(state, e) ? 'Yes' : isPlan(e) ? 'Not yet. Send something from Claude Code. Setup under API keys shows how.' : 'Not yet. Open one of its members and test it.'}</dd></div>
       </dl>
       <section>
         <h2>In use</h2>
@@ -122,7 +131,7 @@ export function EndpointPage({ id }: { id: string }) {
       {dialog === 'use' && <Use endpoint={id} offer={pick} onClose={() => { setDialog(''); setPick(''); }} />}
       {dialog === 'edit' && <EditEndpoint e={e} onClose={() => setDialog('')} onDelete={() => setDialog('delete')} onSaved={() => { void qc.invalidateQueries({ queryKey: ['offers', id] }); setDialog(''); }} />}
       {dialog === 'delete' && <Confirm title={`Delete ${e.name}?`} action="Delete endpoint" busy={busy} error={error} onClose={() => setDialog('')} onConfirm={async () => { if (await run(() => call('DELETE', `/endpoints/${id}`))) go('/endpoints'); }}>
-        <p>{members.length ? `It is removed from ${members.map((x) => x.m.id).join(', ')}, and its key is erased.` : 'Its key is erased.'}</p></Confirm>}
+        <p>{members.length ? `It is removed from ${members.map((x) => x.m.id).join(', ')}${isPlan(e) ? '' : ', and its key is erased'}.` : isPlan(e) ? 'No model uses it.' : 'Its key is erased.'}</p></Confirm>}
     </Page>
   );
 }
@@ -184,7 +193,7 @@ function EditEndpoint({ e, onClose, onDelete, onSaved }: { e: Endpoint; onClose:
     <Dialog title={`Edit ${e.name}`} onClose={onClose}>
       <form onSubmit={submit}><div className="body">
         <Input label="Name" value={v.name} onChange={(name) => set({ name })} required />
-        <Input label="Key" type="password" value={secret} onChange={setSecret} autoComplete="off" placeholder={e.secret_hint ? `Keep ${e.secret_hint}` : 'None'} hint="Leave it empty to keep the current one." />
+        {!isPlan(e) && <Input label="Key" type="password" value={secret} onChange={setSecret} autoComplete="off" placeholder={e.secret_hint ? `Keep ${e.secret_hint}` : 'None'} hint="Leave it empty to keep the current one." />}
         <Check label="Use this endpoint" checked={v.enabled} onChange={(enabled) => set({ enabled })} hint="Untick it to stop sending requests here." />
         {sharing.includes(v.kind) && <details open={!!e.cache_group}><summary>Shared cache</summary>
           <Input label="Cache group" value={v.cache_group} onChange={(cache_group) => set({ cache_group, save_every_turn: v.save_every_turn && !!cache_group.trim() })} placeholder="None" hint={v.kind === 'llamacpp'
@@ -192,13 +201,13 @@ function EditEndpoint({ e, onClose, onDelete, onSaved }: { e: Endpoint; onClose:
             : 'Give the same name to servers that run the same model and use one cache store, such as LMCache. The router then prefers them for each other’s conversations.'} />
           {v.kind === 'llamacpp' && !!v.cache_group.trim() && <Check label="Save every conversation after each turn" checked={v.save_every_turn} onChange={(save_every_turn) => set({ save_every_turn })} hint="Conversations then survive a crash of this server. Everyone who can read the folder can read them. Long ones take hundreds of megabytes each." />}
         </details>}
-        <details><summary>Address and APIs</summary>
+        {!isPlan(e) && <details><summary>Address and APIs</summary>
           <Input label="Address" value={v.base_url} onChange={(base_url) => set({ base_url })} required hint="Up to and including the version, such as /v1. If the server changes, enter its key again." />
-          <Select label="Type" value={v.kind} onChange={(kind) => set({ kind })} options={state.kinds.map((k) => [k.id, k.name])} />
+          <Select label="Type" value={v.kind} onChange={(kind) => set({ kind })} options={state.kinds.filter((k) => k.auth !== 'agent').map((k) => [k.id, k.name])} />
           <Select label="How the key is sent" value={v.auth} onChange={(auth) => set({ auth })} options={auths} />
           <fieldset><legend>APIs it speaks</legend>{(Object.keys(formats) as Format[]).map((f) => <Check key={f} label={formats[f]} checked={v.formats.includes(f)} onChange={(on) => set({ formats: on ? [...v.formats, f] : v.formats.filter((x) => x !== f) })} />)}</fieldset>
           <div className="field"><label htmlFor="headers">Extra headers</label><textarea id="headers" rows={3} value={headers} onChange={(x) => setHeaders(x.target.value)} spellCheck={false} placeholder="X-Team: agents" /><p className="hint">One per line. They are shown here in full, so put secrets in the key field.</p></div>
-        </details>
+        </details>}
         <Problem>{error}</Problem>
       </div><footer><Button kind="danger" className="far" onClick={onDelete}>Delete endpoint</Button><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={busy}>Save changes</Button></footer></form>
     </Dialog>
