@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { call, isPlan, useAction, type Key, type Limits } from '../api';
+import { call, isPlan, useAction, type Key, type Limits, type Type } from '../api';
 import { ago, compact, moment, money, num } from '../format';
 import { A, Button, Check, Code, Confirm, Copy, Dialog, Empty, Input, NumberInput, Page, Problem, Segments, Select, useShared } from '../ui';
 
@@ -92,14 +92,25 @@ function Setup({ name, plain, onClose }: { name: string; plain?: string; onClose
   const { state } = useShared();
   const plans = state.models.filter((m) => m.members.some((x) => isPlan(state.endpoints.find((e) => e.id === x.endpoint_id))));
   const [tool, setTool] = useState('claude'), [chosen, setModel] = useState('');
-  const usable = tool === 'plan' ? plans : state.models, model = usable.find((m) => m.id === chosen)?.id ?? usable[0]?.id ?? 'MODEL';
+  const talk = state.models.filter((m) => !m.type);
+  const usable = tool === 'plan' ? plans : tool === 'openai' ? state.models : talk, model = usable.find((m) => m.id === chosen)?.id ?? usable[0]?.id ?? 'MODEL';
   const base = (state.settings.public_url || `${location.protocol}//${location.hostname}:8420`).replace(/\/+$/, '').replace(/\/v1$/, '');
-  const key = plain ?? 'YOUR_KEY';
+  const key = plain ?? 'YOUR_KEY', type = state.models.find((m) => m.id === model)?.type ?? '';
+  const voice = state.merged[model]?.values.voices, file = state.merged[model]?.values.audio_formats;
+  const first = (v: unknown, other: string) => (Array.isArray(v) && typeof v[0] === 'string' ? v[0] : other);
+  const example: Record<Type, string> = {
+    '': `reply = client.responses.create(model="${model}", input="Hello")\nprint(reply.output_text)`,
+    embedding: `reply = client.embeddings.create(model="${model}", input=["A horse", "A stable"])\nprint(len(reply.data[0].embedding))`,
+    rerank: `reply = client.post("/rerank", cast_to=object, body={\n    "model": "${model}",\n    "query": "Which animal is fast?",\n    "documents": ["A horse", "A snail"],\n})\nprint(reply["results"])`,
+    transcription: `with open("speech.wav", "rb") as f:\n    reply = client.audio.transcriptions.create(model="${model}", file=f)\nprint(reply.text)`,
+    speech: `with client.audio.speech.with_streaming_response.create(\n    model="${model}", voice="${first(voice, 'alloy')}", input="Hello", response_format="${first(file, 'mp3')}",\n) as reply:\n    reply.stream_to_file("hello.${first(file, 'mp3')}")`,
+    image: `reply = client.images.generate(model="${model}", prompt="A horse at sunrise")\nopen("horse.png", "wb").write(base64.b64decode(reply.data[0].b64_json))`,
+  };
   const text: Record<string, string> = {
     claude: `export ANTHROPIC_BASE_URL=${base}\nexport ANTHROPIC_AUTH_TOKEN=${key}\nexport ANTHROPIC_MODEL=${model}\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL=${model}\nclaude`,
     plan: `export ANTHROPIC_BASE_URL=${base}\nexport ANTHROPIC_CUSTOM_HEADERS="x-derby2-key: ${key}"\nunset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY\nclaude --model ${model}`,
     codex: `# ~/.codex/config.toml\nmodel = "${model}"\nmodel_provider = "derby2"\n\n[model_providers.derby2]\nname = "derby-2"\nbase_url = "${base}/v1"\nenv_key = "DERBY2_KEY"\nwire_api = "responses"\nmodel_catalog_url = "${base}/v1/models"\n\n# then, in your shell\n# export DERBY2_KEY=${key}`,
-    openai: `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}/v1", api_key="${key}")\nreply = client.responses.create(model="${model}", input="Hello")\nprint(reply.output_text)`,
+    openai: `${type === 'image' ? 'import base64\n' : ''}from openai import OpenAI\n\nclient = OpenAI(base_url="${base}/v1", api_key="${key}")\n${example[type]}`,
     anthropic: `from anthropic import Anthropic\n\nclient = Anthropic(base_url="${base}", api_key="${key}")\nreply = client.messages.create(\n    model="${model}",\n    max_tokens=1000,\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(reply.content)`,
     curl: `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "${model}", "messages": [{"role": "user", "content": "Hello"}]}'`,
   };

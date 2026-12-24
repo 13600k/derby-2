@@ -163,6 +163,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if q.Has("retry_after") {
 			s.RetryAfter(q.Get("retry_after"))
 		}
+		if q.Has("space") {
+			s.Become(q.Get("space"))
+		}
 		if q.Has("release") {
 			s.Release()
 		}

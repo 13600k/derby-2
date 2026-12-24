@@ -541,7 +541,7 @@ func (x *relay) vectors(ctx context.Context, c *candidate, texts []jsontext.Valu
 
 func different(alike float64) *dialect.APIError {
 	return &dialect.APIError{Class: dialect.Different, Status: 502, Type: "api_error",
-		Message: fmt.Sprintf("Its vectors are not those of the other members (%.2f alike, %.2f are needed), so it is not used. It probably runs another model.", alike, store.SameVectors)}
+		Message: fmt.Sprintf("Its vectors are not those of the other members (%.2f alike, %.2f are needed), so it is not used. It probably runs another model.", max(0, alike), store.SameVectors)}
 }
 
 // embed gets the vectors that are still missing from one member. Its own

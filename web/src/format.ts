@@ -1,4 +1,4 @@
-import type { Field, Status } from './api';
+import type { Field, Request, Status } from './api';
 
 const plain = new Intl.NumberFormat('en-US');
 const short = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
@@ -32,11 +32,24 @@ export const reasons: Record<string, string> = {
   unreachable: 'Can’t be reached', no_first_token: 'Too slow to start', stalled: 'Stopped midway', server_error: 'Server error',
   too_long: 'Conversation too long', policy: 'Refused by the provider', reasoning_rejected: 'Earlier reasoning refused',
   bad_request: 'Request not accepted', all_resting: 'No member available', denied: 'Agent’s key no longer valid', limited: 'Key limit reached',
-  loop: 'Stopped, going in circles', agent_left: 'Agent hung up',
+  loop: 'Stopped, going in circles', agent_left: 'Agent hung up', vectors_differ: 'Different vectors',
 };
 export const reason = (c: string) => reasons[c] ?? c;
 
 export const formats: Record<string, string> = { chat: 'Chat Completions', responses: 'Responses', messages: 'Anthropic Messages', gemini: 'Gemini' };
+export const services: Record<string, string> = {
+  embeddings: 'Embeddings', rerank: 'Rerank', transcriptions: 'Transcriptions', translations: 'Audio translations', speech: 'Speech', images: 'Images', image_edits: 'Image edits',
+};
+export const apiName = (a: string) => formats[a] ?? services[a] ?? (a === 'completions' ? 'Completions' : a);
+
+/** What a model that is not a language model worked on, in words. */
+export function work(r: Request): string {
+  const u = r.detail.used ?? {};
+  return [
+    u.texts && count(u.texts, 'text'), u.documents && count(u.documents, 'document'), u.seconds && `${ms(u.seconds * 1000)} of audio`,
+    u.characters && count(u.characters, 'character'), u.images && count(u.images, 'picture'),
+  ].filter(Boolean).join(', ');
+}
 export const sources: Record<string, string> = { catalog: 'models.dev', reported: 'the endpoint', tested: 'a live test', override: 'your own value' };
 
 export function show(f: Field, v: unknown): string {

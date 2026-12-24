@@ -35,16 +35,20 @@ network such as Tailscale, or put a proxy with HTTPS in front.
 | `:8420/v1/responses` | OpenAI Responses, Codex |
 | `:8420/v1/messages` | Anthropic Messages, Claude Code |
 | `:8420/v1/chat/completions` | Older OpenAI-style frameworks |
+| `:8420/v1/embeddings`, `/v1/rerank` | Search |
+| `:8420/v1/audio/transcriptions`, `/translations`, `/speech` | Audio |
+| `:8420/v1/images/generations`, `/edits` | Pictures |
 | `:8420/v1/models` | What each model can do, and which member sets each limit |
 | `:8420/llms.txt` | The same in plain text, for agents to read |
 
-An agent can use any of the three APIs with any member. The router translates
-when the member speaks another format, and passes the request on unchanged when
-it doesn't have to.
+An agent can use any of the first three APIs with any language model. The router
+translates when the member speaks another format, and passes the request on
+unchanged when it doesn't have to.
 
 Members can be OpenAI, Anthropic, Gemini, OpenRouter, xAI, DeepSeek, Mistral,
-Groq, Together, Fireworks, Cerebras, your own vLLM, SGLang, llama.cpp, Ollama or
-LM Studio server, or anything else that is OpenAI-compatible.
+Groq, Together, Fireworks, Cerebras, Cohere, Voyage, Jina, your own vLLM, SGLang,
+llama.cpp, whisper.cpp, stable-diffusion.cpp, Ollama or LM Studio server, or
+anything else that is OpenAI-compatible.
 
 ## Good to know
 
@@ -115,6 +119,25 @@ agents go before their subagents, and conversations take turns.
 you choose "The largest" on the model's page, a smaller member summarises the
 earlier turns when it has to step in. What the user wrote in short messages is kept
 word for word. The rest is as good as the model that summarises it.
+
+## Embeddings, reranking, audio and images
+
+A model has a type, which you choose when you make it. All of its members have to
+be of that type.
+
+- **Embedding members must give the same vectors.** The first one that answers sets
+  them, and the others are compared with it on five test texts. A member that runs
+  another model is left out, because a search index with mixed vectors finds the
+  wrong things. Quantizations of one model are close enough.
+- **Your own embedding servers are checked with every request,** so a server that was
+  restarted with another model is noticed at once. Providers are checked once a day.
+- If you change to another embedding model on purpose, choose "Start over" on the
+  model's page and make your search indexes again.
+- **Voices and formats** are advertised only if every member has them. Without a
+  format in the request, speech comes in one that all members can make.
+- Pictures always come as data, never as links that expire.
+- The router never makes pictures to check a member. "Test it now" makes one.
+- whisper.cpp needs `--inference-path /v1/audio/transcriptions`.
 
 ## Look after it
 

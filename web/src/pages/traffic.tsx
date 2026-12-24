@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { call, enc, get, known, useAction, type Attempt, type Request, type Session } from '../api';
-import { ago, clock, compact, count, formats, moment, money, ms, num, percent, reason } from '../format';
+import { ago, apiName, clock, compact, count, moment, money, ms, num, percent, reason, work } from '../format';
 import { A, Button, Check, Dialog, Empty, Icon, Page, Problem, Runner, Segments, Select, ServedBy, go, useShared } from '../ui';
 
 const loops: Record<string, string> = { flag: 'flagged', note: 'note added', stop: 'stopped' };
@@ -21,7 +21,7 @@ export function Outcome({ r }: { r: Request }) {
 /** Zero is a price when the member is known to be free, and a gap in what is known otherwise. */
 export function Cost({ cost, members }: { cost: number; members: string[] }) {
   const { state } = useShared();
-  const free = members.length > 0 && members.every((id) => state.models.some((m) => m.members.some((x) => x.id === id && known(x).price_input !== undefined)));
+  const free = members.length > 0 && members.every((id) => state.models.some((m) => m.members.some((x) => x.id === id && Object.keys(known(x)).some((k) => (m.type ? k.startsWith('price_') : k === 'price_input')))));
   return cost || free ? <>{money(cost)}</> : <span className="faint">unknown</span>;
 }
 const who = (r: Request) => (r.client || 'Unknown client') + (r.parent || r.agent ? ', subagent' : '');
@@ -31,10 +31,11 @@ const inputOf = (r: { input: number; cache_read: number; cache_write?: number })
 
 export function RequestTable({ list, without }: { list: Request[]; without?: 'model' }) {
   const [open, setOpen] = useState('');
+  const typed = list.some((r) => work(r));
   return (
     <>
       <div className="scroll"><table className="requests">
-        <thead><tr><th>Time</th>{!without && <th className="wide">Model</th>}<th>Served by</th><th>Outcome</th><th className="wide">Client</th><th className="r wide">First token</th><th className="r wide">Took</th><th className="r wide">Tokens in</th><th className="r wide">Out</th><th className="r wide">Cost</th></tr></thead>
+        <thead><tr><th>Time</th>{!without && <th className="wide">Model</th>}<th>Served by</th><th>Outcome</th><th className="wide">Client</th><th className="r wide">First token</th><th className="r wide">Took</th><th className="r wide">{typed ? 'Worked on' : 'Tokens in'}</th><th className="r wide">{typed ? 'Tokens out' : 'Out'}</th><th className="r wide">Cost</th></tr></thead>
         <tbody>{list.map((r) => (
           <tr key={r.id} className="click" onClick={() => setOpen(r.id)}>
             <td><button type="button" className="link num" onClick={(e) => { e.stopPropagation(); setOpen(r.id); }} aria-label={`Details of the request at ${clock(r.at)}`}>{clock(r.at)}</button>{!without && <span className="sub narrow">{r.model}</span>}</td>
@@ -44,8 +45,9 @@ export function RequestTable({ list, without }: { list: Request[]; without?: 'mo
             <td className="wide">{who(r)}</td>
             <td className="r wide">{ms(r.first_token_ms)}</td>
             <td className="r wide">{ms(r.duration_ms)}</td>
-            <td className="r wide">{about(r)}{compact(inputOf(r))}{r.cache_read > 0 && <span className="sub">{percent(r.cache_read / inputOf(r))} cached</span>}</td>
-            <td className="r wide">{about(r)}{compact(r.output)}</td>
+            {work(r) ? <td className="r wide">{work(r)}{inputOf(r) > 0 && <span className="sub">{count(inputOf(r), 'token')}</span>}</td>
+              : <td className="r wide">{about(r)}{compact(inputOf(r))}{r.cache_read > 0 && <span className="sub">{percent(r.cache_read / inputOf(r))} cached</span>}</td>}
+            <td className="r wide">{work(r) && !r.output ? '' : <>{about(r)}{compact(r.output)}</>}</td>
             <td className="r wide"><Cost cost={r.cost} members={r.member ? [r.member] : []} /></td>
           </tr>
         ))}</tbody>
@@ -84,20 +86,21 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
           <h3>What was tried</h3>
           {r.detail.attempts.length === 0 && <p className="hint">It never reached a member.</p>}
           <ol className="attempts">{r.detail.attempts.map((a, i) => (
-            <li key={i}><Runner endpoint={state.endpoints.find((e) => e.id === a.endpoint) ?? { id: '', name: a.name } as never} sub={<><span className="mono">{a.model}</span> over {formats[a.api] ?? a.api}</>} />
+            <li key={i}><Runner endpoint={state.endpoints.find((e) => e.id === a.endpoint) ?? { id: '', name: a.name } as never} sub={<><span className="mono">{a.model}</span> over {apiName(a.api)}</>} />
               <span>{a.class ? <span className="condition bad"><Icon name="stop" /><span>{reason(a.class)}{a.status > 0 && ` (${a.status})`}{a.message && <span className="sub">{a.message}</span>}</span></span> : <span>Answered</span>}<Moved a={a} /></span>
               <span className="r num">{ms(a.duration_ms)}{a.first_token_ms > 0 && <span className="sub">first token {ms(a.first_token_ms)}</span>}</span></li>
           ))}</ol>
           <dl className="facts">
             <div><dt>Model</dt><dd>{r.model || 'none'}</dd></div>
-            <div><dt>API</dt><dd>{formats[r.api] ?? r.api}</dd></div>
+            <div><dt>API</dt><dd>{apiName(r.api)}</dd></div>
             <div><dt>API key</dt><dd>{state.keys.find((k) => k.id === r.key_id)?.name ?? 'Deleted key'}</dd></div>
             <div><dt>Client</dt><dd>{who(r)}</dd></div>
             {r.session && <div><dt>Conversation</dt><dd><A to={`/traffic?session=${enc(r.session)}`} onClick={onClose}>See all its requests</A></dd></div>}
-            <div><dt>Tokens in</dt><dd>{about(r)}{num(inputOf(r))}{r.cache_read > 0 && `, ${num(r.cache_read)} from cache`}{r.cache_write > 0 && `, ${num(r.cache_write)} written to it`}</dd></div>
-            <div><dt>Tokens out</dt><dd>{about(r)}{num(r.output)}{r.reasoning > 0 && `, ${num(r.reasoning)} of them reasoning`}</dd></div>
+            {work(r) && <div><dt>Worked on</dt><dd>{work(r)}</dd></div>}
+            {(!work(r) || inputOf(r) > 0) && <div><dt>Tokens in</dt><dd>{about(r)}{num(inputOf(r))}{r.cache_read > 0 && `, ${num(r.cache_read)} from cache`}{r.cache_write > 0 && `, ${num(r.cache_write)} written to it`}</dd></div>}
+            {(!work(r) || r.output > 0) && <div><dt>Tokens out</dt><dd>{about(r)}{num(r.output)}{r.reasoning > 0 && `, ${num(r.reasoning)} of them reasoning`}</dd></div>}
             <div><dt>Cost</dt><dd><Cost cost={r.cost} members={r.member ? [r.member] : []} /></dd></div>
-            <div><dt>Took</dt><dd>{ms(r.duration_ms)}{r.detail.waited_ms > 0 && `, of which ${ms(r.detail.waited_ms)} waiting for a member`}</dd></div>
+            <div><dt>Took</dt><dd>{ms(r.duration_ms) || 'under 1 ms'}{r.detail.waited_ms > 0 && `, of which ${ms(r.detail.waited_ms)} waiting for a member`}</dd></div>
             {r.detail.dropped.length > 0 && <div><dt>Settings left out</dt><dd className="mono">{r.detail.dropped.join(', ')}</dd></div>}
             {r.detail.loop && <div><dt>Loop</dt><dd>{r.detail.loop.kind === 'repeat' ? `${r.detail.loop.tool} gave the same result ${r.detail.loop.count} times` : `The same few calls came round ${r.detail.loop.count} times`} ({loops[state.keys.find((k) => k.id === r.key_id)?.loop ?? 'flag']})</dd></div>}
             <div><dt>Request ID</dt><dd className="mono">{r.id}</dd></div>

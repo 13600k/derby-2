@@ -1,8 +1,8 @@
 # Drills
 
 They test a deployed router with real clients, and they kill model servers. Use
-a router set up with `deploy/deploy.sh HOST ADDRESS testrig`, not one that agents
-depend on.
+a router set up with `deploy/deploy.sh HOST ADDRESS testrig-media`, not one that
+agents depend on.
 
     export DERBY2_HOST=myserver          # its name for ssh
     export DERBY2_ADDRESS=100.64.0.1     # the address it listens on
@@ -11,4 +11,4 @@ depend on.
 
 `DERBY2_DRILL` keeps the admin password, the API keys and the logs. Claude Code
 and Codex get empty home folders in it, so your own logins are not used. The
-drills need Node, Chrome, `claude` in the PATH, and `npm ci` done in `web/`.
+drills need macOS for its `say` command, Node, Chrome, `claude` in the PATH, and `npm ci` done in `web/`.

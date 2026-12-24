@@ -2,11 +2,14 @@ import { useQuery, useQueryClient, QueryClient } from '@tanstack/react-query';
 import { useCallback, useRef, useState } from 'react';
 
 export type Format = 'chat' | 'responses' | 'messages' | 'gemini';
+/** What a model is for. Empty means a language model. */
+export type Type = '' | 'embedding' | 'rerank' | 'transcription' | 'speech' | 'image';
+export type Service = 'embeddings' | 'rerank' | 'transcriptions' | 'translations' | 'speech' | 'images' | 'image_edits';
 export type Fact = { v: unknown; source: 'catalog' | 'reported' | 'tested' | 'override' };
 export type Facts = Record<string, Fact>;
 
 export type Endpoint = {
-  id: string; name: string; kind: string; base_url: string; formats: Format[]; auth: string;
+  id: string; name: string; kind: string; base_url: string; formats: Format[]; services?: Service[] | null; auth: string;
   secret_hint: string; headers: Record<string, string>; enabled: boolean; tested: boolean; cache_group: string; save_every_turn: boolean;
 };
 /** Whether it is a Claude plan, which Claude Code uses with its own login. */
@@ -17,8 +20,10 @@ export type Member = {
   timers: Timers; rejects: string[]; catalog: Facts; reported: Facts; tested: Facts; override: Facts;
 };
 export type Model = {
-  id: string; aliases: string[]; name: string; description: string; placement: string; stickiness: string;
+  id: string; type: Type; aliases: string[]; name: string; description: string; placement: string; stickiness: string;
   hold_seconds: number; window: '' | 'smallest' | 'largest'; members: Member[]; created: string;
+  /** The vectors that every member of an embedding model has to match. */
+  reference?: { id: string; from: string; at: string; size: number } | null;
 };
 export type Limits = {
   models: string[]; requests_per_minute: number; spend_per_day: number; tokens_per_day: number;
@@ -34,20 +39,21 @@ export type Settings = {
   fetch_directory: boolean; otlp_endpoint: string; metrics_public: boolean; cache_gb: number;
 };
 export type Status = {
-  state: 'ready' | 'resting' | 'testing' | 'off'; class: string; message: string; since: string | null;
+  state: 'ready' | 'resting' | 'testing' | 'different' | 'off'; class: string; message: string; since: string | null;
   until: string | null; reset_at: string | null; active: number; waiting: number; conversations: number; first_token_ms: number;
-  tokens_per_second: number; cache_hit_rate: number; success_rate: number; measured: boolean; learned: string[];
+  tokens_per_second: number; cache_hit_rate: number; success_rate: number; measured: boolean; learned: string[]; alike: number | null;
 };
 export type Field = {
   key: string; label: string; group: string; kind: 'bool' | 'int' | 'number' | 'list' | 'text'; rule: string; options?: string[];
 };
-export type Kind = { id: string; name: string; base_url: string; formats: Format[]; auth: string; own: boolean };
+export type TypeInfo = { id: Type; name: string; apis: string[]; fields: string[]; labels: Record<string, string> | null };
+export type Kind = { id: string; name: string; base_url: string; formats: Format[] | null; services: Service[] | null; auth: string; own: boolean };
 export type View = {
   values: Record<string, unknown>; limited_by: Record<string, string[]>; unknown: Record<string, string[]>; ready: number;
 };
 export type State = {
   version: string; started: string; now: string; endpoints: Endpoint[]; models: Model[]; keys: Key[]; settings: Settings;
-  status: Record<string, Status>; merged: Record<string, View>; fields: Field[]; kinds: Kind[]; timers: Timers; lost_records: number;
+  status: Record<string, Status>; merged: Record<string, View>; fields: Field[]; kinds: Kind[]; types: TypeInfo[]; timers: Record<string, Timers>; same_vectors: number; lost_records: number;
   cache: Record<string, { files: number; bytes: number; kinds: number }>;
 };
 export type Attempt = {
@@ -56,20 +62,22 @@ export type Attempt = {
   cache?: { how: 'moved' | 'restored' | 'shared' | 'failed'; tokens: number; ms: number };
   shortened?: { turns: number; parts: number; duration_ms: number; tokens: number };
 };
+/** What a model that is not a language model worked on. */
+export type Used = { input?: number; output?: number; texts?: number; documents?: number; searches?: number; seconds?: number; characters?: number; images?: number };
 export type Request = {
   id: string; at: string; key_id: string; model: string; api: string; session: string; agent: string; parent: string;
   client: string; member: string; status: number; class: string; stop: string; duration_ms: number; first_token_ms: number;
   input: number; cache_read: number; cache_write: number; output: number; reasoning: number; cost: number; tries: number;
   flags: string[];
-  detail: { attempts: Attempt[]; dropped: string[]; message: string; waited_ms: number; loop: { kind: string; tool: string; count: number } | null };
+  detail: { attempts: Attempt[]; dropped: string[]; message: string; waited_ms: number; loop: { kind: string; tool: string; count: number } | null; used?: Used };
 };
 export type Session = {
   id: string; key_id: string; client: string; model: string; first: string; last: string; requests: number; agents: number;
   failed: number; moved: number; flagged: number; members: string[]; input: number; cache_read: number; output: number; cost: number;
 };
 export type Bucket = { at: string; requests: number; failed: number; moved: number; input: number; cache_read: number; output: number; cost: number };
-export type Found = { id: string; name: string; reported: Facts; rejects: string[] };
-export type Detected = { kind: string; base_url: string; auth: string; formats: Format[]; models: Found[] };
+export type Found = { id: string; name: string; type: Type; reported: Facts; rejects: string[] };
+export type Detected = { kind: string; base_url: string; auth: string; formats: Format[]; services: Service[]; models: Found[] };
 export type Test = { name: string; result: 'yes' | 'no' | 'unclear'; detail: string };
 
 export class Refused extends Error {
@@ -154,6 +162,14 @@ export function useChanges<T extends object>(saved: T | undefined, send: (v: T) 
 const layers = ['catalog', 'reported', 'tested', 'override'] as const;
 /** What is known about a member, the strongest source winning. */
 export const known = (m: Member): Facts => Object.assign({}, ...layers.map((l) => m[l] ?? {}));
+export const typeOf = (s: State, t: Type) => s.types.find((x) => x.id === t) ?? s.types[0]!;
+/** What a type calls a field. */
+export const labelOf = (t: TypeInfo, f: Field) => t.labels?.[f.key] ?? f.label;
+/** The types of models an endpoint can serve. */
+export const typesFor = (s: State, e?: Endpoint): TypeInfo[] => {
+  const services = e?.services ?? (isPlan(e) ? [] : s.kinds.find((k) => k.id === e?.kind)?.services) ?? [];
+  return e ? s.types.filter((t) => (t.id ? services.some((x) => t.apis.includes(x)) : (e.formats?.length ?? 0) > 0)) : [];
+};
 export const enc = encodeURIComponent;
 export const memberName = (s: State, id: string) => {
   for (const m of s.models) for (const x of m.members) if (x.id === id) return s.endpoints.find((e) => e.id === x.endpoint_id);

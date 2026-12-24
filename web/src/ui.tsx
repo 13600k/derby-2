@@ -208,8 +208,8 @@ export function Condition({ s, detail }: { s?: Status; detail?: boolean }) {
   if (s.state === 'ready') return <span>Ready</span>;
   const back = s.state === 'resting' && s.until;
   return (
-    <span className={`condition ${s.state} ${s.class === 'auth' || s.class === 'quota' ? 'bad' : ''}`}>
-      <Icon name={s.state === 'off' ? 'stop' : s.state === 'testing' ? 'look' : 'clock'} />
+    <span className={`condition ${s.state} ${s.state === 'different' || s.class === 'auth' || s.class === 'quota' ? 'bad' : ''}`}>
+      <Icon name={s.state === 'off' || s.state === 'different' ? 'stop' : s.state === 'testing' ? 'look' : 'clock'} />
       <span>{trouble(s)}{s.state === 'testing' && s.class ? ', checking' : ''}{back && <>, <span className="num">{s.reset_at && Date.parse(s.reset_at) > Date.parse(s.until!) ? `resets in ${until(s.reset_at, now)}` : `${s.class === 'quota' ? 'checked again' : 'back'} in ${until(s.until!, now)}`}</span></>}
         {detail && s.message && <span className="sub">{s.message}</span>}</span>
     </span>
@@ -225,7 +225,7 @@ export function Runners({ model }: { model: Model }) {
         const e = state.endpoints.find((x) => x.id === m.endpoint_id), s = state.status[m.id];
         const well = s?.state === 'ready';
         const text = `${e?.name ?? 'Removed'}: ${well ? 'ready' : s ? (s.class ? reason(s.class) : trouble(s)).toLowerCase() : 'unknown'}`;
-        return <li key={m.id} title={text}><Silks silk={e && silks.get(e.id)} size={28} dim={!well} />{!well && <Icon name={s?.state === 'off' ? 'stop' : 'clock'} />}<span className="hidden">{text}</span></li>;
+        return <li key={m.id} title={text}><Silks silk={e && silks.get(e.id)} size={28} dim={!well} />{!well && <Icon name={s?.state === 'off' || s?.state === 'different' ? 'stop' : 'clock'} />}<span className="hidden">{text}</span></li>;
       })}
     </ol>
   );

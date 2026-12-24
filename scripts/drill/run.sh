@@ -19,7 +19,7 @@ round() {
 }
 make -s -C ../.. build || exit 1
 round sdks.mjs images.mjs scripted.mjs
-round breakin.mjs revoke.mjs
+round breakin.mjs revoke.mjs others.mjs
 round kill.mjs
 round cache.mjs
 round handoff.mjs

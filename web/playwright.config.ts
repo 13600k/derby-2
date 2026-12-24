@@ -7,5 +7,5 @@ export default defineConfig({
   workers: 4,
   fullyParallel: true,
   reporter: [['list']],
-  use: { channel: 'chrome', viewport: { width: 1440, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] },
+  use: { actionTimeout: 10_000, channel: 'chrome', viewport: { width: 1440, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] },
 });

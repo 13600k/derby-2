@@ -27,12 +27,14 @@ function useLive() {
       const status = JSON.parse(e.data);
       qc.setQueryData<State>(['state'], (s) => s && { ...s, status });
     });
-    es.addEventListener('request', () => {
+    const reload = () => {
       timer ||= window.setTimeout(() => {
         timer = 0;
         for (const k of ['requests', 'summary', 'state']) void qc.invalidateQueries({ queryKey: [k] });
       }, 1000); // the log is written twice a second
-    });
+    };
+    es.addEventListener('request', reload);
+    es.addEventListener('open', reload); // for what finished just before, or while the connection was lost
     return () => { es.close(); clearTimeout(timer); };
   }, [qc]);
 }

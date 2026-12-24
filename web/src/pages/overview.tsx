@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { call, enc, get, useAction, type Bucket, type Endpoint, type Request, type Status } from '../api';
+import { call, enc, get, typeOf, useAction, type Bucket, type Endpoint, type Request, type Status } from '../api';
 import { Traffic } from '../chart';
 import { count, money, num, percent, until } from '../format';
 import { A, Button, Condition, Icon, Page, Problem, Runner, Runners, Segments, useNow, useShared } from '../ui';
@@ -35,7 +35,7 @@ function useIssues(): Issue[] {
     const key = e.id + s.class + (whole ? '' : x.model);
     if (!lasting || seen.has(key)) continue;
     seen.add(key);
-    out.push({ key, bad: s.class === 'auth' || s.class === 'quota', endpoint: e, title: '', text: whatToDo(s, e.name, now), retry: true, to: [`/endpoints/${e.id}`, s.class === 'auth' ? 'Change the key' : 'Open'] });
+    out.push({ key, bad: s.class === 'auth' || s.class === 'quota' || s.state === 'different', endpoint: e, title: '', text: whatToDo(s, e.name, now), retry: true, to: s.state === 'different' ? [`/models/${enc(m.id)}`, 'Open the model'] : [`/endpoints/${e.id}`, s.class === 'auth' ? 'Change the key' : 'Open'] });
   }
   const loops = (data?.requests ?? []).filter((r) => r.flags.includes('loop') && now - Date.parse(r.at) < 3_600_000);
   if (loops.length) out.push({ key: 'loops', bad: false, title: `${count(new Set(loops.map((r) => r.session)).size, 'conversation')} going in circles in the last hour`, text: 'The same tool calls keep coming back with the same results.', to: ['/guards', 'See which'] });
@@ -103,7 +103,7 @@ export function Overview() {
                 <A to={`/models/${enc(m.id)}`} className="title">{m.id}</A>
                 <Runners model={m} />
                 <span className="num">{state.merged[m.id]?.ready ?? 0} of {m.members.length} ready</span>
-                <span className="num faint">{count(talks, 'conversation')}</span>
+                <span className="num faint">{m.type ? typeOf(state, m.type).name : count(talks, 'conversation')}</span>
               </li>
             );
           })}
@@ -125,7 +125,7 @@ export function Overview() {
   );
 }
 
-const rank = { off: 3, testing: 2, resting: 1, ready: 0 };
+const rank = { off: 4, different: 3, testing: 2, resting: 1, ready: 0 };
 /** The condition that says most about an endpoint: its member in the worst state. */
 export function worst(state: { models: { members: { id: string; endpoint_id: string }[] }[]; status: Record<string, Status> }, endpoint: string): Status | undefined {
   let out: Status | undefined;

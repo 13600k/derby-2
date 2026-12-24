@@ -1,11 +1,14 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
-import { call, enc, isPlan, useAction, type Detected, type Endpoint, type Format, type State } from '../api';
-import { count, formats, num, size } from '../format';
+import { call, enc, isPlan, useAction, typesFor, type Detected, type Endpoint, type Format, type Service, type State, type Type } from '../api';
+import { count, formats, num, services, size } from '../format';
 import { worst } from './overview';
 import { NewModel, Offers, newMember } from './models';
 import { A, Button, Check, Condition, Confirm, Dialog, Empty, Input, Page, Problem, Runner, Select, go, useShared } from '../ui';
 
+const listing = new Intl.ListFormat('en');
+/** The APIs of an endpoint, by name. */
+const apisOf = (e: { formats: Format[] | null; services?: Service[] | null }) => [...(e.formats ?? []).map((f) => formats[f] ?? f), ...(e.services ?? []).map((s) => services[s] ?? s)];
 const auths: [string, string][] = [['bearer', 'Authorization: Bearer'], ['x-api-key', 'x-api-key'], ['x-goog-api-key', 'x-goog-api-key'], ['none', 'No key needed']];
 
 export function Endpoints({ add }: { add: boolean }) {
@@ -60,7 +63,7 @@ function AddEndpoint({ onClose }: { onClose: () => void }) {
     const r = await look.run(() => call<{ found: Detected; problem?: string }>('POST', '/detect', { address: known ? known.base_url : address, secret }));
     if (!r) return;
     const f = { ...r.found, kind: known ? known.id : r.found.kind };
-    if (known && !f.formats.length) f.formats = known.formats;
+    if (known && !apisOf(f).length) { f.formats = known.formats ?? []; f.services = known.services ?? []; }
     setFound(f); setWarning(r.problem ?? '');
     let host = '';
     try { host = new URL(f.base_url).hostname; } catch { /* the name is only a suggestion */ }
@@ -68,14 +71,14 @@ function AddEndpoint({ onClose }: { onClose: () => void }) {
   };
   const add = async (e: FormEvent) => {
     e.preventDefault();
-    const r = await save.run(() => call<{ id: string }>('POST', '/endpoints', { name, kind: found!.kind, base_url: found!.base_url, formats: found!.formats, auth: found!.auth, enabled: true, secret: secret || undefined }));
+    const r = await save.run(() => call<{ id: string }>('POST', '/endpoints', { name, kind: found!.kind, base_url: found!.base_url, formats: found!.formats ?? [], services: found!.services ?? [], auth: found!.auth, enabled: true, secret: secret || undefined }));
     if (r) go(`/endpoints/${r.id}`);
   };
   if (!found) return (
     <Dialog title="Add an endpoint" onClose={onClose}>
       <form onSubmit={find}><div className="body">
         <Select label="Provider" value={kind} onChange={setKind} options={[['', 'My own server, or another address'], ...state.kinds.filter((k) => k.base_url).map((k): [string, string] => [k.id, k.name])]} />
-        {own && <Input label="Address" value={address} onChange={setAddress} required autoFocus placeholder="http://gpu-box:8000" hint="vLLM, SGLang, llama.cpp, Ollama, LM Studio and anything that speaks OpenAI’s, Anthropic’s or Gemini’s API." />}
+        {own && <Input label="Address" value={address} onChange={setAddress} required autoFocus placeholder="http://gpu-box:8000" hint="vLLM, SGLang, llama.cpp, whisper.cpp, Ollama, LM Studio and anything that speaks OpenAI’s, Anthropic’s or Gemini’s API." />}
         {plan ? <>
           <p>For your own Claude Code, signed in with Pro, Max or another plan. It sends its login with each request, and the router passes both on to Anthropic unchanged. When the plan’s limit is used up, the model’s next member answers.</p>
           <p>The router never stores the login, and other agents can’t use this endpoint. The login does travel through the router, so reach it over HTTPS or a private network such as Tailscale.</p>
@@ -87,11 +90,11 @@ function AddEndpoint({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Add an endpoint" onClose={onClose}>
       <form onSubmit={add}><div className="body">
-        <p>Found <b>{label(found.kind)}</b> with {count(found.models.length, 'model')}. It speaks {found.formats.map((f) => formats[f] ?? f).join(', ') || 'no API the router knows'}.</p>
+        <p>Found <b>{label(found.kind)}</b> with {count(found.models.length, 'model')}. {apisOf(found).length ? <>It offers {listing.format(apisOf(found))}.</> : 'It offers no API the router knows.'}</p>
         <Problem>{warning}</Problem>
         <Input label="Name" value={name} onChange={setName} required autoFocus hint="Shown in logs and next to its silks." />
         <Problem>{save.error}</Problem>
-      </div><footer><Button onClick={() => setFound(undefined)}>Back</Button><Button kind="main" type="submit" busy={save.busy} disabled={!found.formats.length}>Add endpoint</Button></footer></form>
+      </div><footer><Button onClick={() => setFound(undefined)}>Back</Button><Button kind="main" type="submit" busy={save.busy} disabled={!apisOf(found).length}>Add endpoint</Button></footer></form>
     </Dialog>
   );
 }
@@ -100,7 +103,7 @@ export function EndpointPage({ id }: { id: string }) {
   const { state } = useShared();
   const qc = useQueryClient();
   const { busy, error, run } = useAction();
-  const [dialog, setDialog] = useState<'' | 'edit' | 'delete' | 'use'>(''), [pick, setPick] = useState('');
+  const [dialog, setDialog] = useState<'' | 'edit' | 'delete' | 'use'>(''), [pick, setPick] = useState<[string, Type?]>(['']);
   const e = state.endpoints.find((x) => x.id === id);
   if (!e) return <Page title="No such endpoint"><p><A to="/endpoints">See all endpoints</A></p></Page>;
   const s = worst(state, id);
@@ -112,7 +115,7 @@ export function EndpointPage({ id }: { id: string }) {
       <dl className="facts">
         <div><dt>Condition</dt><dd>{!e.enabled ? 'Switched off' : s ? <Condition s={s} detail /> : 'Not in use'}</dd></div>
         <div><dt>Type</dt><dd>{state.kinds.find((k) => k.id === e.kind)?.name ?? e.kind}</dd></div>
-        <div><dt>Speaks</dt><dd>{e.formats.map((f) => formats[f]).join(', ')}</dd></div>
+        <div><dt>APIs</dt><dd>{apisOf(e).join(', ')}</dd></div>
         <div><dt>Key</dt><dd>{e.secret_hint ? <span className="mono">{e.secret_hint}</span> : isPlan(e) ? 'Claude Code’s own login, never stored' : 'none'}</dd></div>
         {e.cache_group && <div><dt>Shared cache</dt><dd><Shared e={e} /></dd></div>}
         <div><dt>Tested live</dt><dd>{answered(state, e) ? 'Yes' : isPlan(e) ? 'Not yet. Send something from Claude Code. Setup under API keys shows how.' : 'Not yet. Open one of its members and test it.'}</dd></div>
@@ -126,9 +129,9 @@ export function EndpointPage({ id }: { id: string }) {
       </section>
       <section>
         <h2>What it offers</h2>
-        <Offers endpoint={id} chosen={pick} onChoose={(v) => { setPick(v); setDialog('use'); }} />
+        <Offers endpoint={id} chosen={pick[0]} onChoose={(v, t) => { setPick([v, t]); setDialog('use'); }} />
       </section>
-      {dialog === 'use' && <Use endpoint={id} offer={pick} onClose={() => { setDialog(''); setPick(''); }} />}
+      {dialog === 'use' && <Use endpoint={id} offer={pick[0]} type={pick[1]} onClose={() => { setDialog(''); setPick(['']); }} />}
       {dialog === 'edit' && <EditEndpoint e={e} onClose={() => setDialog('')} onDelete={() => setDialog('delete')} onSaved={() => { void qc.invalidateQueries({ queryKey: ['offers', id] }); setDialog(''); }} />}
       {dialog === 'delete' && <Confirm title={`Delete ${e.name}?`} action="Delete endpoint" busy={busy} error={error} onClose={() => setDialog('')} onConfirm={async () => { if (await run(() => call('DELETE', `/endpoints/${id}`))) go('/endpoints'); }}>
         <p>{members.length ? `It is removed from ${members.map((x) => x.m.id).join(', ')}${isPlan(e) ? '' : ', and its key is erased'}.` : isPlan(e) ? 'No model uses it.' : 'Its key is erased.'}</p></Confirm>}
@@ -152,11 +155,13 @@ function Shared({ e }: { e: Endpoint }) {
   );
 }
 
-function Use({ endpoint, offer, onClose }: { endpoint: string; offer: string; onClose: () => void }) {
+function Use({ endpoint, offer, type, onClose }: { endpoint: string; offer: string; type?: Type; onClose: () => void }) {
   const { state } = useShared();
   const { busy, error, run } = useAction();
-  const [to, setTo] = useState(state.models[0]?.id ?? ''), [fresh, setFresh] = useState(!state.models.length);
-  if (fresh) return <NewModel onClose={onClose} endpoint={endpoint} offer={offer} />;
+  const can = typesFor(state, state.endpoints.find((e) => e.id === endpoint));
+  const fit = state.models.filter((m) => (type === undefined ? can.some((t) => t.id === m.type) : m.type === type));
+  const [to, setTo] = useState(fit[0]?.id ?? ''), [fresh, setFresh] = useState(!fit.length);
+  if (fresh) return <NewModel onClose={onClose} endpoint={endpoint} offer={offer} guess={type} />;
   const add = async (e: FormEvent) => {
     e.preventDefault();
     const m = state.models.find((x) => x.id === to)!;
@@ -165,7 +170,7 @@ function Use({ endpoint, offer, onClose }: { endpoint: string; offer: string; on
   return (
     <Dialog title={<>Use <span className="mono">{offer}</span></>} onClose={onClose}>
       <form onSubmit={add}><div className="body">
-        <Select label="Add it to" value={to} onChange={setTo} options={state.models.map((m) => [m.id, m.id])} hint="Only group endpoints that serve the same model." />
+        <Select label="Add it to" value={to} onChange={setTo} options={fit.map((m) => [m.id, m.id])} hint="Only group endpoints that serve the same model." />
         <p><Button kind="quiet" onClick={() => setFresh(true)}>Make a new model instead</Button></p>
         <Problem>{error}</Problem>
       </div><footer><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={busy}>Add member</Button></footer></form>
@@ -205,7 +210,8 @@ function EditEndpoint({ e, onClose, onDelete, onSaved }: { e: Endpoint; onClose:
           <Input label="Address" value={v.base_url} onChange={(base_url) => set({ base_url })} required hint="Up to and including the version, such as /v1. If the server changes, enter its key again." />
           <Select label="Type" value={v.kind} onChange={(kind) => set({ kind })} options={state.kinds.filter((k) => k.auth !== 'agent').map((k) => [k.id, k.name])} />
           <Select label="How the key is sent" value={v.auth} onChange={(auth) => set({ auth })} options={auths} />
-          <fieldset><legend>APIs it speaks</legend>{(Object.keys(formats) as Format[]).map((f) => <Check key={f} label={formats[f]} checked={v.formats.includes(f)} onChange={(on) => set({ formats: on ? [...v.formats, f] : v.formats.filter((x) => x !== f) })} />)}</fieldset>
+          <fieldset><legend>APIs it speaks</legend>{(Object.keys(formats) as Format[]).map((f) => <Check key={f} label={formats[f]} checked={!!v.formats?.includes(f)} onChange={(on) => set({ formats: on ? [...(v.formats ?? []), f] : v.formats.filter((x) => x !== f) })} />)}
+            {(Object.keys(services) as Service[]).map((s) => <Check key={s} label={services[s]} checked={!!v.services?.includes(s)} onChange={(on) => set({ services: on ? [...(v.services ?? []), s] : (v.services ?? []).filter((x) => x !== s) })} />)}</fieldset>
           <div className="field"><label htmlFor="headers">Extra headers</label><textarea id="headers" rows={3} value={headers} onChange={(x) => setHeaders(x.target.value)} spellCheck={false} placeholder="X-Team: agents" /><p className="hint">One per line. They are shown here in full, so put secrets in the key field.</p></div>
         </details>}
         <Problem>{error}</Problem>
