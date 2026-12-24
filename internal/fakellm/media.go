@@ -23,11 +23,12 @@ const (
 
 // Others says how the server behaves for embeddings, audio and so on.
 type Others struct {
-	Offers []string // like "embeddings" or "audio/speech"; nil means all
-	Space  string   // servers with the same one have the same embedding model
-	Size   int      // numbers per vector, 8 if not set
-	Batch  int      // texts it takes at once, 0 for any number
-	URLs   string   // when set, pictures come as links below this address
+	Offers []string          // like "embeddings" or "audio/speech"; nil means all
+	Space  string            // servers with the same one have the same embedding model
+	Spaces map[string]string // of single models
+	Size   int               // numbers per vector, 8 if not set
+	Batch  int               // texts it takes at once, 0 for any number
+	URLs   string            // when set, pictures come as links below this address
 }
 
 // Become makes the server run another embedding model.
@@ -54,7 +55,7 @@ var Picture = []byte("\x89PNG\r\n\x1a\n not much of a picture")
 
 func (s *Server) other(w http.ResponseWriter, r *http.Request, path string, body []byte) bool {
 	i := slices.IndexFunc(others, func(o string) bool { return strings.HasSuffix(path, "/"+o) })
-	if i < 0 || s.Others.Offers != nil && !slices.Contains(s.Others.Offers, others[i]) {
+	if i < 0 || s.Others.Offers != nil && !slices.Contains(s.Others.Offers, others[i]) || s.Others.Offers == nil && s.Llama != nil {
 		return false
 	}
 	what, in, files := others[i], obj{}, 0
@@ -75,6 +76,10 @@ func (s *Server) other(w http.ResponseWriter, r *http.Request, path string, body
 		return true
 	}
 	model := str(in["model"])
+	if model == "" {
+		reply(w, 400, obj{"error": obj{"type": "invalid_request_error", "message": "model is required"}})
+		return true
+	}
 	rec := &Seen{Path: path, Model: model, Header: r.Header.Clone(), Body: body, Gone: make(chan struct{})}
 	defer close(rec.Gone)
 	s.mu.Lock()
@@ -144,9 +149,13 @@ func (s *Server) other(w http.ResponseWriter, r *http.Request, path string, body
 		if d, ok := in["dimensions"].(float64); ok && mode != Ignore {
 			size = int(d)
 		}
+		space := o.Space
+		if v, ok := o.Spaces[model]; ok {
+			space = v
+		}
 		data, floats := []obj{}, []any{}
 		for i, t := range list[:len(list)-less] {
-			v := Vector(o.Space, fmt.Sprint(t), size)
+			v := Vector(space, fmt.Sprint(t), size)
 			v[0] += 0.0001 * float64(s.Name[0]) // each server rounds in its own way
 			one := obj{"object": "embedding", "index": i, "embedding": v}
 			if floats = append(floats, v); in["encoding_format"] == "base64" {

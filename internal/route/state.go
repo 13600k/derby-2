@@ -302,6 +302,38 @@ func (s *State) Clear(endpointID string) {
 	s.wake()
 }
 
+// Recover ends the rest of an endpoint after a test passed. What was learned
+// stays.
+func (s *State) Recover(endpointID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, h := range s.health {
+		if k == endpointID || strings.HasPrefix(k, endpointID+" ") {
+			h.recover()
+		}
+	}
+	s.wake()
+}
+
+// forget drops the settings a member once refused, so that they are tried again.
+func (s *State) forget(e *store.Endpoint, m *store.Member) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.at(target(e, m)).Learned = nil
+}
+
+// Compare has the vectors of a model's members compared again soon.
+func (s *State) Compare(cfg *store.Config, m *store.LogicalModel) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range m.Members {
+		if e := cfg.Endpoint(m.Members[i].EndpointID); e != nil {
+			h := s.at(target(e, &m.Members[i]))
+			h.Alike, h.looked = nil, time.Time{}
+		}
+	}
+}
+
 // Learn remembers settings a member refused.
 func (s *State) Learn(e *store.Endpoint, m *store.Member, f dialect.Format, names []string) (fresh bool) {
 	s.mu.Lock()

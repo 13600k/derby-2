@@ -88,8 +88,8 @@ func (c *Catalog) Fetch(ctx context.Context) error {
 }
 
 // Facts is what is known in advance about a model.
-func (c *Catalog) Facts(kind, model string) caps.Set {
-	return upstream.Facts(c.dir.Load(), kind, model)
+func (c *Catalog) Facts(kind, model string, typ caps.Type) caps.Set {
+	return upstream.Facts(c.dir.Load(), kind, model, typ)
 }
 
 // Known lists the models of a provider that can't be asked for them.
@@ -100,7 +100,7 @@ func (c *Catalog) Known(kind string) []upstream.Found {
 		return out
 	}
 	for _, id := range slices.Sorted(maps.Keys(d.Providers[upstream.KindOf(kind).Directory])) {
-		out = append(out, upstream.Found{ID: id, Reported: c.Facts(kind, id)})
+		out = append(out, upstream.Found{ID: id, Reported: c.Facts(kind, id, caps.Language)})
 	}
 	return out
 }
@@ -109,13 +109,14 @@ func (c *Catalog) Known(kind string) []upstream.Found {
 func (c *Catalog) Refresh(ctx context.Context) error {
 	cfg := c.Store.Snapshot()
 	lists := map[string]map[string]upstream.Found{}
+	offers := map[string][]caps.Service{} // of endpoints from before these were looked up
 	for i := range cfg.Endpoints {
 		e := &cfg.Endpoints[i]
 		if !e.Enabled {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		found, err := c.Client.Models(ctx, e, c.Store.Secret(e.ID))
+		short, cancel := context.WithTimeout(ctx, 20*time.Second)
+		found, err := c.Client.Models(short, e, c.Store.Secret(e.ID))
 		cancel()
 		if err != nil {
 			continue // it is resting or gone, and what was known before still stands
@@ -124,13 +125,23 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 		for _, f := range found {
 			lists[e.ID][f.ID] = f
 		}
+		if e.Services == nil {
+			short, cancel := context.WithTimeout(ctx, 20*time.Second)
+			_, offers[e.ID] = c.Client.Offers(short, e, c.Store.Secret(e.ID))
+			cancel()
+		}
 	}
 	apply := func(cfg *store.Config) (changed bool) {
+		for i := range cfg.Endpoints {
+			if e := &cfg.Endpoints[i]; e.Services == nil && offers[e.ID] != nil {
+				e.Services, changed = offers[e.ID], true
+			}
+		}
 		for i := range cfg.Models {
 			for j := range cfg.Models[i].Members {
 				m := &cfg.Models[i].Members[j]
 				if e := cfg.Endpoint(m.EndpointID); e != nil {
-					changed = c.fill(e, m, lists[e.ID]) || changed
+					changed = c.fill(e, m, cfg.Models[i].Type, lists[e.ID]) || changed
 				}
 			}
 		}
@@ -151,8 +162,8 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 }
 
 // fill sets what the catalog and the endpoint say about a member.
-func (c *Catalog) fill(e *store.Endpoint, m *store.Member, list map[string]upstream.Found) (changed bool) {
-	if facts := c.Facts(e.Kind, m.Model); !reflect.DeepEqual(facts, m.Catalog) && (len(facts) > 0 || len(m.Catalog) > 0) {
+func (c *Catalog) fill(e *store.Endpoint, m *store.Member, typ caps.Type, list map[string]upstream.Found) (changed bool) {
+	if facts := c.Facts(e.Kind, m.Model, typ); !reflect.DeepEqual(facts, m.Catalog) && (len(facts) > 0 || len(m.Catalog) > 0) {
 		m.Catalog, changed = facts, true
 	}
 	if f, ok := list[m.Model]; ok {

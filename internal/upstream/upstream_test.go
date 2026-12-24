@@ -180,7 +180,7 @@ func TestLearn(t *testing.T) {
 }
 
 func TestDetect(t *testing.T) {
-	fake := fakellm.New(fakellm.Options{Key: "k"})
+	fake := fakellm.New(fakellm.Options{Key: "k", Others: fakellm.Others{Offers: []string{}}})
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", fake)
 	mux.HandleFunc("/props", func(w http.ResponseWriter, _ *http.Request) {
@@ -246,7 +246,7 @@ func TestFacts(t *testing.T) {
 	d := &caps.Directory{Providers: map[string]map[string]caps.Set{"openai": {"gpt": {}}}}
 	d.Providers["openai"]["gpt"].Put("sampling", false, caps.Catalog)
 	d.Providers["openai"]["gpt"].Put("tools", true, caps.Catalog)
-	s := Facts(d, "openai", "gpt")
+	s := Facts(d, "openai", "gpt", caps.Language)
 	if l, _ := s.List("settings"); slices.Contains(l, "temperature") || !slices.Contains(l, "seed") {
 		t.Fatalf("%v", l)
 	}
@@ -362,7 +362,7 @@ func TestFactsOfAPlan(t *testing.T) {
 	d := &caps.Directory{Providers: map[string]map[string]caps.Set{"anthropic": {"claude-x": {}}}}
 	d.Providers["anthropic"]["claude-x"].Put("price_input", 3, caps.Catalog)
 	d.Providers["anthropic"]["claude-x"].Put("context_window", 200000, caps.Catalog)
-	s := Facts(d, store.ClaudeCode, "claude-x")
+	s := Facts(d, store.ClaudeCode, "claude-x", caps.Language)
 	price, ok := s.Num("price_input")
 	window, _ := s.Int("context_window")
 	if cached, _ := s.Bool("prompt_cache"); !ok || price != 0 || window != 200000 || !cached {

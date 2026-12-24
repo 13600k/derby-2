@@ -113,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 	on("PUT /api/models/{id...}", s.editModel)
 	on("DELETE /api/models/{id...}", s.deleteModel)
 	on("POST /api/preview", s.preview)
+	on("POST /api/start-over", s.startOver)
 	on("POST /api/members/{id}/test", s.test)
 	on("POST /api/keys", s.addKey)
 	on("PUT /api/keys/{id}", s.editKey)
@@ -294,8 +295,19 @@ func (s *Server) state(_ http.ResponseWriter, _ *http.Request) (any, error) {
 		keys = append(keys, obj{"id": k.ID, "name": k.Name, "hint": k.Hint, "created": k.Created, "expires": k.Expires, "revoked": k.Revoked, "limits": k.Limits, "loop": k.Loop, "log_prompts": k.LogPrompt,
 			"spend_today": spend, "tokens_today": tokens, "running": running[k.ID]})
 	}
-	return obj{"version": s.Version, "started": s.Started, "now": time.Now().UTC(), "endpoints": cfg.Endpoints, "models": cfg.Models, "keys": keys, "settings": cfg.Settings,
-		"status": states, "merged": merged, "fields": caps.Fields, "kinds": upstream.Kinds, "timers": store.DefaultTimers, "lost_records": s.Agents.Recorder.Dropped(), "cache": s.Agents.Engine.Cache.Uses(cfg)}, nil
+	models, timers := slices.Clone(cfg.Models), map[string]store.Timers{}
+	for i, m := range models {
+		if m.Reference != nil { // nobody reads the vectors, and they are long
+			short := *m.Reference
+			short.Vectors = nil
+			models[i].Reference = &short
+		}
+	}
+	for _, t := range caps.Types {
+		timers[t.ID.String()] = store.TimersFor(t.ID)
+	}
+	return obj{"version": s.Version, "started": s.Started, "now": time.Now().UTC(), "endpoints": cfg.Endpoints, "models": models, "keys": keys, "settings": cfg.Settings,
+		"status": states, "merged": merged, "fields": caps.Fields, "kinds": upstream.Kinds, "types": caps.Types, "timers": timers, "same_vectors": store.SameVectors, "lost_records": s.Agents.Recorder.Dropped(), "cache": s.Agents.Engine.Cache.Uses(cfg)}, nil
 }
 
 func view(e caps.Entry) obj {
@@ -483,7 +495,7 @@ func (s *Server) complete(ctx context.Context, m *store.LogicalModel, old *store
 				}
 			}
 		}
-		s.Catalog.fill(e, x, lists[e.ID])
+		s.Catalog.fill(e, x, m.Type, lists[e.ID])
 	}
 }
 
@@ -492,6 +504,7 @@ func (s *Server) addModel(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := read(r, &in); err != nil {
 		return nil, err
 	}
+	in.Reference = nil
 	s.complete(r.Context(), &in, nil)
 	in.Created = time.Now().UTC()
 	return obj{"id": in.ID}, s.Store.Update(source(r), "model added", in.ID, func(e *store.Edit) error {
@@ -512,6 +525,8 @@ func (s *Server) editModel(_ http.ResponseWriter, r *http.Request) (any, error) 
 	now := s.Store.Snapshot()
 	if i := at(now); i < 0 {
 		return nil, missing
+	} else if in.Type != now.Models[i].Type && len(now.Models[i].Members) > 0 {
+		return nil, bad("The type of a model can't be changed. Add a new model instead.")
 	} else {
 		s.complete(r.Context(), &in, &now.Models[i])
 	}
@@ -520,7 +535,7 @@ func (s *Server) editModel(_ http.ResponseWriter, r *http.Request) (any, error) 
 		if i < 0 {
 			return missing
 		}
-		in.Created = e.Models[i].Created
+		in.Created, in.Reference = e.Models[i].Created, e.Models[i].Reference
 		e.Models[i] = in
 		for k := range e.Keys { // a renamed model keeps its keys
 			for n, name := range e.Keys[k].Limits.Models {
@@ -564,6 +579,33 @@ func (s *Server) preview(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return view(api.Describe(cfg, m, s.Agents.Engine.State.Statuses(cfg), out)), nil
 }
 
+// startOver forgets what an embedding model's vectors look like. The first
+// member that answers sets it again.
+func (s *Server) startOver(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Model string `json:"model"`
+	}
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	err := s.Store.Update(source(r), "reference vectors forgotten", in.Model, func(e *store.Edit) error {
+		m := e.Model(in.Model)
+		if m == nil {
+			return missing
+		}
+		m.Reference = nil
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	cfg := s.Store.Snapshot()
+	if m := cfg.Model(in.Model); m != nil {
+		s.Agents.Engine.State.Compare(cfg, m)
+	}
+	return obj{"ok": true}, nil
+}
+
 // test tries a member's features with a few short real requests.
 func (s *Server) test(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id, cfg := r.PathValue("id"), s.Store.Snapshot()
@@ -577,11 +619,23 @@ func (s *Server) test(_ http.ResponseWriter, r *http.Request) (any, error) {
 			if e.Auth == store.AgentLogin {
 				return obj{"works": false, "problem": "Only Claude Code can test this, because the router has no login of its own. Send something from Claude Code, and the result shows here.", "tests": []upstream.Test{}}, nil
 			}
-			found, tests, fail := s.Client.Probe(r.Context(), e, m)
+			var found caps.Set
+			var tests []upstream.Test
+			var fail *dialect.APIError
+			other := cfg.Models[i].Type != caps.Language
+			if other {
+				found, tests, fail = s.Agents.Engine.Probe(r.Context(), cfg, &cfg.Models[i], m)
+			} else {
+				found, tests, fail = s.Client.Probe(r.Context(), e, m)
+			}
 			if fail != nil {
 				return obj{"works": false, "problem": fail.Message, "class": fail.Class, "tests": []upstream.Test{}}, nil
 			}
-			s.Agents.Engine.State.Clear(e.ID)
+			if other { // the vectors were just compared
+				s.Agents.Engine.State.Recover(e.ID)
+			} else {
+				s.Agents.Engine.State.Clear(e.ID)
+			}
 			err := s.Store.Update(source(r), "member tested", m.Model+" on "+e.Name, func(x *store.Edit) error {
 				if ep := x.Endpoint(e.ID); ep != nil {
 					ep.Tested = true

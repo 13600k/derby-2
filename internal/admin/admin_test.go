@@ -353,7 +353,7 @@ func TestCatalogRefresh(t *testing.T) {
 	}
 	again := &Catalog{Store: g.s.Store}
 	again.load()
-	if n, _ := again.Facts("openai", "tool").Int("context_window"); n != 777 {
+	if n, _ := again.Facts("openai", "tool", caps.Language).Int("context_window"); n != 777 {
 		t.Fatal("the list was forgotten over a restart")
 	}
 }

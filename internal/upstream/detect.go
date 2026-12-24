@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"reflect"
@@ -24,19 +23,23 @@ import (
 
 // Found is a model an endpoint offers.
 type Found struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Reported caps.Set `json:"reported"`
-	Rejects  []string `json:"rejects"`
-	Slots    int      `json:"slots"` // how many requests its server runs at once, 0 if unknown
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Reported caps.Set  `json:"reported"`
+	Rejects  []string  `json:"rejects"`
+	Slots    int       `json:"slots"` // how many requests its server runs at once, 0 if unknown
+	Type     caps.Type `json:"type"`  // a guess, unless the server has only one use
 }
 
 type Detected struct {
-	Kind    string           `json:"kind"`
-	BaseURL string           `json:"base_url"`
-	Auth    string           `json:"auth"`
-	Formats []dialect.Format `json:"formats"`
-	Models  []Found          `json:"models"`
+	Kind     string           `json:"kind"`
+	BaseURL  string           `json:"base_url"`
+	Auth     string           `json:"auth"`
+	Formats  []dialect.Format `json:"formats"`
+	Services []caps.Service   `json:"services"`
+	Models   []Found          `json:"models"`
+
+	certain bool // an API answered
 }
 
 // normalise accepts what people paste: a bare host, or a full request address.
@@ -63,7 +66,11 @@ func normalise(base string) (string, error) {
 	}
 	u.RawQuery, u.Fragment = "", ""
 	p := strings.TrimRight(u.Path, "/")
-	for _, end := range []string{"/chat/completions", "/responses", "/messages", "/models", "/completions"} {
+	ends := []string{"/chat/completions", "/responses", "/messages", "/models", "/completions"}
+	for _, v := range caps.Services {
+		ends = append(ends, strings.TrimPrefix(v.Path(), "/v1"))
+	}
+	for _, end := range ends {
 		p = strings.TrimSuffix(p, end)
 	}
 	u.Path = strings.TrimRight(p, "/")
@@ -80,8 +87,8 @@ func (c *Client) Detect(ctx context.Context, base, secret string) (*Detected, er
 	defer cancel()
 
 	if k := kindForHost(base); k != nil {
-		d := &Detected{Kind: k.ID, BaseURL: k.BaseURL, Auth: k.Auth, Formats: k.Formats}
-		d.Models, err = c.Models(ctx, &store.Endpoint{Kind: k.ID, BaseURL: d.BaseURL, Auth: d.Auth, Formats: d.Formats}, secret)
+		d := &Detected{Kind: k.ID, BaseURL: k.BaseURL, Auth: k.Auth, Formats: k.Formats, Services: append([]caps.Service{}, k.Services...)}
+		d.Models, err = c.Models(ctx, &store.Endpoint{Kind: k.ID, BaseURL: d.BaseURL, Auth: d.Auth, Formats: d.Formats, Services: d.Services}, secret)
 		return d, err
 	}
 
@@ -107,21 +114,41 @@ func (c *Client) Detect(ctx context.Context, base, secret string) (*Detected, er
 				}
 				continue
 			}
-			d := &Detected{BaseURL: b, Auth: a, Models: found}
-			d.Kind = c.program(ctx, e, secret)
-			if d.Formats = c.served(ctx, e, secret); len(d.Formats) == 0 {
-				d.Formats = KindOf(d.Kind).Formats
+			return c.identify(ctx, e, secret, found), nil
+		}
+	}
+	if first == errKey {
+		return nil, first
+	}
+	// Some servers have no list of models, but answer all the same.
+	for _, b := range bases {
+		for _, a := range auth {
+			d := c.identify(ctx, &store.Endpoint{Kind: "custom", BaseURL: b, Auth: a}, secret, nil)
+			if d.certain {
+				return d, nil
 			}
-			if k := KindOf(d.Kind); k.Own { // read again, now that the program is known
-				e.Kind = d.Kind
-				if again, err := c.Models(ctx, e, secret); err == nil {
-					d.Models = again
-				}
-			}
-			return d, nil
 		}
 	}
 	return nil, first
+}
+
+// identify finds out which program an endpoint runs, and what it offers.
+func (c *Client) identify(ctx context.Context, e *store.Endpoint, secret string, found []Found) *Detected {
+	e.Kind = c.program(ctx, e, secret)
+	d := &Detected{Kind: e.Kind, BaseURL: e.BaseURL, Auth: e.Auth, Models: found}
+	d.Formats, d.Services = c.Offers(ctx, e, secret)
+	if d.certain = len(d.Formats)+len(d.Services) > 0; !d.certain {
+		d.Formats = KindOf(d.Kind).Formats
+	}
+	e.Formats, e.Services = d.Formats, d.Services
+	// Read again, now that more is known about the server.
+	if again, err := c.Models(ctx, e, secret); err == nil {
+		d.Models = again
+	}
+	if d.Models == nil {
+		d.Models = []Found{}
+	}
+	return d
 }
 
 var errKey = errors.New("the key was not accepted")
@@ -131,10 +158,15 @@ func (c *Client) program(ctx context.Context, e *store.Endpoint, secret string) 
 	root := strings.TrimSuffix(e.BaseURL, "/v1")
 	tests := []struct{ kind, path, field string }{
 		{"llamacpp", "/props", "default_generation_settings"}, {"ollama", "/api/version", "version"}, {"lmstudio", "/api/v0/models", "data"},
-		{"sglang", "/get_model_info", "model_path"}, {"vllm", "/version", "version"},
+		{"sdcpp", "/sdcpp/v1/capabilities", "generation_features"}, {"sglang", "/get_model_info", "model_path"}, {"vllm", "/version", "version"},
 	}
 	hit := make([]bool, len(tests))
+	whisper := false
 	var wg sync.WaitGroup
+	wg.Go(func() {
+		status, _, body, err := c.get(ctx, e, secret, root+"/")
+		whisper = err == nil && status == 200 && strings.Contains(string(body), "<title>Whisper.cpp Server</title>")
+	})
 	for i, t := range tests {
 		wg.Go(func() {
 			status, _, body, err := c.get(ctx, e, secret, root+t.path)
@@ -146,41 +178,10 @@ func (c *Client) program(ctx context.Context, e *store.Endpoint, secret string) 
 	if i := slices.Index(hit, true); i >= 0 {
 		return tests[i].kind
 	}
+	if whisper {
+		return "whispercpp"
+	}
 	return "custom"
-}
-
-// served finds the APIs an endpoint offers by sending each an empty request:
-// a path that exists complains about the request, one that doesn't answers 404.
-func (c *Client) served(ctx context.Context, e *store.Endpoint, secret string) []dialect.Format {
-	all := []dialect.Format{chat, responses, messages}
-	ok := make([]bool, len(all))
-	var wg sync.WaitGroup
-	for i, f := range all {
-		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, "POST", e.BaseURL+path(f, ""), strings.NewReader("{}"))
-			if err != nil {
-				return
-			}
-			req.Header.Set("Content-Type", "application/json")
-			c.sign(req, e, f, secret)
-			res, err := c.http.Do(req)
-			if err != nil {
-				return
-			}
-			res.Body.Close()
-			ok[i] = res.StatusCode == 400 || res.StatusCode == 422 || res.StatusCode == 200 || res.StatusCode == 500
-		})
-	}
-	wg.Wait()
-	var out []dialect.Format
-	for i, f := range all {
-		if ok[i] {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 type listed struct {
@@ -214,6 +215,7 @@ type listed struct {
 	Quant      string         `json:"quantization"`
 	Meta       *struct {
 		Context int    `json:"n_ctx"`
+		Length  int    `json:"n_embd"`
 		FType   string `json:"ftype"`
 	} `json:"meta"`
 	Capabilities map[string]any `json:"capabilities"`
@@ -243,6 +245,9 @@ func (l *listed) UnmarshalJSON(b []byte) error {
 func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) ([]Found, error) {
 	if e.Auth == store.AgentLogin {
 		return nil, errors.New("a Claude plan only answers Claude Code")
+	}
+	if e.Kind == "whispercpp" { // it has no list, and takes any name
+		return []Found{{ID: "whisper", Name: "The model it was started with", Type: caps.Transcription, Reported: caps.Set{}}}, nil
 	}
 	addr := strings.TrimRight(e.BaseURL, "/") + "/models"
 	switch e.Kind {
@@ -281,10 +286,20 @@ func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) (
 	}
 	out := []Found{}
 	for _, l := range list.Data {
-		if e.Kind == "gemini" && !slices.Contains(l.Methods, "generateContent") {
+		embeds := slices.Contains(l.Methods, "embedContent")
+		if e.Kind == "gemini" && !embeds && !slices.Contains(l.Methods, "generateContent") {
 			continue
 		}
 		f := l.found(e.Kind)
+		if f.Type = TypeOf(e.Kind, f.ID); embeds {
+			f.Type = caps.Embedding
+		}
+		if t, sure := only(e); sure {
+			f.Type = t
+		}
+		if l.Meta != nil && f.Type == caps.Embedding {
+			f.Reported.Put("dimensions", l.Meta.Length, caps.Reported)
+		}
 		if f.ID != "" {
 			out = append(out, f)
 		}
@@ -442,6 +457,7 @@ func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret strin
 		// New versions add values of other types to these two.
 		Modalities map[string]any `json:"modalities"`
 		Template   map[string]any `json:"chat_template_caps"`
+		Voices     jsontext.Value `json:"voices"`
 	}
 	if err != nil || status != 200 {
 		return 0
@@ -452,6 +468,10 @@ func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret strin
 	}
 	s.Put("context_window", p.Settings.Context, caps.Reported)
 	s.Put("quantization", p.FType, caps.Reported)
+	var voices []string
+	if json.Unmarshal(p.Voices, &voices) == nil && len(voices) > 0 {
+		s.Put("voices", voices, caps.Reported)
+	}
 	in := []string{"text"}
 	for _, x := range [][2]string{{"vision", "image"}, {"audio", "audio"}, {"video", "video"}} {
 		if p.Modalities[x[0]] == true {
@@ -469,7 +489,10 @@ func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret strin
 
 // Facts is what the public list and the provider's own API documentation say
 // about a model, before anything was tested.
-func Facts(d *caps.Directory, kind, model string) caps.Set {
+func Facts(d *caps.Directory, kind, model string, typ caps.Type) caps.Set {
+	if typ != caps.Language {
+		return otherFacts(d, kind, model, typ)
+	}
 	k := KindOf(kind)
 	s := caps.Overlay(d.Find(k.Directory, model))
 	put := func(key string, v any) {

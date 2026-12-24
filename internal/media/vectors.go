@@ -94,9 +94,15 @@ func (r *Request) Embeddings(vs []Vector, used Used) []byte {
 	return b.Bytes()
 }
 
-// Sample is the smallest useful request to test a member with.
-func Sample(t caps.Type, s caps.Set) *Request {
+// Sample is the smallest useful request to test a member with. extra adds
+// settings, as names and values.
+func Sample(t caps.Type, s caps.Set, extra ...string) *Request {
 	service, body := caps.Service(caps.InfoOf(t).APIs[0]), map[string]any{}
+	form := []part{{name: "file", file: "test.wav", kind: "audio/wav", data: hum()}}
+	for i := 0; i+1 < len(extra); i += 2 {
+		body[extra[i]] = extra[i+1]
+		form = append(form, part{name: extra[i], data: []byte(extra[i+1])})
+	}
 	switch t {
 	case caps.Embedding:
 		body["input"] = TestTexts
@@ -110,7 +116,8 @@ func Sample(t caps.Type, s caps.Set) *Request {
 	case caps.Image:
 		body["prompt"] = "A plain red circle on a white background"
 	case caps.Transcription:
-		return &Request{Service: service, parts: []part{{name: "file", file: "test.wav", kind: "audio/wav", data: hum()}}}
+		format, _ := body["response_format"].(string)
+		return &Request{Service: service, parts: form, Format: format}
 	}
 	r, fail := Read(service, "application/json", object(body))
 	if fail != nil {
