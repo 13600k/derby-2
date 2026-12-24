@@ -38,6 +38,12 @@ type Endpoint struct {
 	Headers map[string]string `json:"headers"`
 	Enabled bool              `json:"enabled"`
 	Tested  bool              `json:"tested"` // a real reply has come back from it
+	// CacheGroup names the storage this server shares with others for its KV
+	// cache. Conversations can move within a group without being read again.
+	CacheGroup string `json:"cache_group"`
+	// SaveEveryTurn keeps a copy of the cache after each reply, so that a crash
+	// doesn't lose it. The copy contains the prompt.
+	SaveEveryTurn bool `json:"save_every_turn"`
 }
 
 type Placement string
@@ -257,6 +263,12 @@ func (c *Config) Validate() error {
 		}
 		if !slices.Contains([]string{"bearer", "x-api-key", "x-goog-api-key", "none"}, e.Auth) {
 			bad("%s: %q is not a known way to sign in", e.Name, e.Auth)
+		}
+		if len(e.CacheGroup) > 64 || strings.TrimSpace(e.CacheGroup) != e.CacheGroup {
+			bad("%s: the cache group must be at most 64 characters, without spaces around it", e.Name)
+		}
+		if e.SaveEveryTurn && e.CacheGroup == "" {
+			bad("%s: saving the cache needs a cache group", e.Name)
 		}
 		for k, v := range e.Headers {
 			if strings.ContainsAny(k+v, "\r\n") || k == "" {

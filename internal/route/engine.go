@@ -17,6 +17,7 @@ import (
 
 	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
+	"github.com/13600k/derby-2/internal/handoff"
 	"github.com/13600k/derby-2/internal/session"
 	"github.com/13600k/derby-2/internal/store"
 	"github.com/13600k/derby-2/internal/upstream"
@@ -27,6 +28,7 @@ type Engine struct {
 	Client  *upstream.Client
 	Fetcher *upstream.Fetcher
 	Sealer  *dialect.Sealer
+	Cache   *handoff.Cache
 	// KeepAlive is how long an agent may hear nothing before it gets a sign of
 	// life.
 	KeepAlive time.Duration
@@ -37,7 +39,7 @@ type Engine struct {
 }
 
 func NewEngine(c *upstream.Client, f *upstream.Fetcher, s *dialect.Sealer) *Engine {
-	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, KeepAlive: 15 * time.Second, refused: newTokens(), sigs: map[string]string{}}
+	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), KeepAlive: 15 * time.Second, refused: newTokens(), sigs: map[string]string{}}
 }
 
 // Info describes a reply as it begins.
@@ -86,6 +88,7 @@ type Attempt struct {
 	Status   int            `json:"status"`
 	Class    dialect.Class  `json:"class"` // empty when it worked
 	Message  string         `json:"message"`
+	Cache    *handoff.Move  `json:"cache,omitempty"` // how its KV cache came along
 }
 
 type Result struct {
@@ -288,14 +291,39 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			return bad, false
 		}
 		w.info = Info{Member: c.name(), Attempts: len(w.res.Attempts) + 1, Dropped: p.dropped}
+		seat, left := e.sit(ctx, j, c, w)
+		if left {
+			return nil, true
+		}
+		if seat != nil {
+			if b, err := dialect.EditTop(p.body, map[string]any{"id_slot": seat.Slot}, nil); err == nil {
+				p.body = b
+			}
+			start = time.Now() // a move has its own time in the log
+		}
 		x := &exchange{e: e, j: j, c: c, p: p, w: w, start: start}
 		fail, gone := x.run(ctx)
+		switch {
+		case gone:
+			seat.Done(handoff.Unclear, 0)
+		case fail == nil:
+			seat.Done(handoff.Answered, x.col.Usage.Prompt()+x.col.Usage.Output)
+		case lost(fail.Class):
+			seat.Done(handoff.Crashed, 0)
+		case x.first > 0:
+			seat.Done(handoff.Unclear, 0)
+		default:
+			seat.Done(handoff.Refused, 0)
+		}
 		a := Attempt{Member: c.m.ID, Endpoint: c.e.ID, Name: c.name(), Model: c.m.Model, Format: c.format, Start: start.UTC(), FirstMS: x.first.Milliseconds(), MS: time.Since(start).Milliseconds(), Status: 200}
 		switch {
 		case gone:
 			a.Class, a.Status = "agent_left", 499
 		case fail != nil:
 			a.Class, a.Status, a.Message = fail.Class, fail.Status, fail.Message
+		}
+		if seat != nil {
+			a.Cache = seat.Move
 		}
 		w.res.Attempts = append(w.res.Attempts, a)
 		if gone {
@@ -326,6 +354,53 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			continue
 		}
 		return fail, false
+	}
+}
+
+// lost reports whether a failure may mean that the server has crashed.
+func lost(c dialect.Class) bool {
+	return c == dialect.Unreachable || c == dialect.Stalled || c == dialect.FirstToken
+}
+
+// sit brings the conversation's KV cache to the member, if it is a server that
+// shares one, and keeps the agent on the line meanwhile. gone means it hung up.
+func (e *Engine) sit(ctx context.Context, j *Job, c *candidate, w *writer) (seat *handoff.Seat, gone bool) {
+	if c.e.CacheGroup == "" {
+		return nil, false
+	}
+	other := func(id string) *store.Endpoint {
+		from := j.Config.Endpoint(id)
+		if from == nil {
+			return nil
+		}
+		e.State.mu.Lock()
+		defer e.State.mu.Unlock()
+		for i := range j.Model.Members {
+			if m := &j.Model.Members[i]; m.EndpointID == id {
+				if h := e.State.resting(from, m); h != nil && lost(h.Class) {
+					return nil
+				}
+			}
+		}
+		return from
+	}
+	done := make(chan *handoff.Seat, 1)
+	go func() { done <- e.Cache.Sit(ctx, c.e, j.conversation(), other) }()
+	alive := time.NewTicker(max(e.KeepAlive/3, time.Millisecond))
+	defer alive.Stop()
+	for {
+		select {
+		case seat = <-done:
+			return seat, false
+		case <-ctx.Done():
+			gone = true
+		case <-alive.C:
+			gone = w.quiet(e.KeepAlive) && w.ping() != nil
+		}
+		if gone {
+			go func() { (<-done).Done(handoff.Refused, 0) }()
+			return nil, true
+		}
 	}
 }
 

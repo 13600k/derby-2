@@ -48,6 +48,7 @@ type Options struct {
 	Name  string        // said in replies, so tests can tell servers apart
 	Key   string        // when set, requests need it
 	Delay time.Duration // pause between pieces of a reply
+	Llama *Llama        // when set, it also acts like a llama.cpp server with slots
 }
 
 // Seen is one request the server received.
@@ -152,6 +153,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, obj{"ok": true})
 		return
+	case s.Llama != nil && (path == "/props" || strings.HasPrefix(path, "/slots") || r.Method == "GET" && path == "/v1/models"):
+		s.Llama.serve(s, w, r)
+		return
 	case path == "/health":
 		reply(w, 200, obj{"status": "ok"})
 		return
@@ -216,6 +220,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mode := s.mode(model)
 	if s.fail(w, format, mode, retry, in, string(body)) {
 		return
+	}
+	if s.Llama != nil { // a request that was turned away never reaches a slot
+		cached = s.Llama.sit(in, len(body)/4+7)
 	}
 	if stream, _ := in["stream"].(bool); !stream && format != gemini {
 		reply(w, 400, obj{"error": obj{"type": "invalid_request_error", "message": "the fake server only streams"}})
