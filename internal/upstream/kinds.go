@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
 	"github.com/13600k/derby-2/internal/store"
 )
@@ -17,7 +18,8 @@ type Kind struct {
 	ID        string           `json:"id"`
 	Name      string           `json:"name"`
 	BaseURL   string           `json:"base_url"`
-	Formats   []dialect.Format `json:"formats"` // best first
+	Formats   []dialect.Format `json:"formats"`  // best first
+	Services  []caps.Service   `json:"services"` // that it may offer, beside the formats
 	Auth      string           `json:"auth"`
 	Directory string           `json:"-"` // its name on models.dev
 	// Own marks server programs people run themselves.
@@ -49,24 +51,29 @@ var (
 
 // Kinds lists the presets, in the order the UI offers them.
 var Kinds = []Kind{
-	{ID: "openai", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", Formats: []dialect.Format{responses, chat}, Auth: "bearer", Directory: "openai", Quiet: true, CacheTTL: 10 * time.Minute, Rejects: map[dialect.Format][]string{chat: {"max_tokens", "top_k"}}},
+	{ID: "openai", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", Formats: []dialect.Format{responses, chat}, Services: []caps.Service{caps.Embeddings, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits}, Auth: "bearer", Directory: "openai", Quiet: true, CacheTTL: 10 * time.Minute, Rejects: map[dialect.Format][]string{chat: {"max_tokens", "top_k"}}},
 	{ID: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com/v1", Formats: []dialect.Format{messages}, Auth: "x-api-key", Directory: "anthropic", CacheTTL: 5 * time.Minute},
 	{ID: store.ClaudeCode, Name: "Claude plan, for Claude Code only", BaseURL: store.ClaudeCodeURL, Formats: []dialect.Format{messages}, Auth: store.AgentLogin, Directory: "anthropic", CacheTTL: 5 * time.Minute},
-	{ID: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta", Formats: []dialect.Format{gemini}, Auth: "x-goog-api-key", Directory: "google", FetchMedia: true, CacheTTL: 5 * time.Minute},
-	{ID: "openrouter", Name: "OpenRouter", BaseURL: "https://openrouter.ai/api/v1", Formats: []dialect.Format{chat, messages, responses}, Auth: "bearer", Directory: "openrouter", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
-	{ID: "xai", Name: "xAI", BaseURL: "https://api.x.ai/v1", Formats: []dialect.Format{responses, chat}, Auth: "bearer", Directory: "xai", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
+	{ID: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta", Formats: []dialect.Format{gemini}, Services: []caps.Service{caps.Embeddings, caps.Images}, Auth: "x-goog-api-key", Directory: "google", FetchMedia: true, CacheTTL: 5 * time.Minute},
+	{ID: "openrouter", Name: "OpenRouter", BaseURL: "https://openrouter.ai/api/v1", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Transcriptions, caps.Speaking, caps.Images}, Auth: "bearer", Directory: "openrouter", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
+	{ID: "xai", Name: "xAI", BaseURL: "https://api.x.ai/v1", Formats: []dialect.Format{responses, chat}, Services: []caps.Service{caps.Images, caps.ImageEdits}, Auth: "bearer", Directory: "xai", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
 	{ID: "deepseek", Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1", Formats: []dialect.Format{chat}, Auth: "bearer", Directory: "deepseek", CacheTTL: time.Hour},
-	{ID: "mistral", Name: "Mistral", BaseURL: "https://api.mistral.ai/v1", Formats: []dialect.Format{chat}, Auth: "bearer", Directory: "mistral", CacheTTL: 5 * time.Minute, Rejects: map[dialect.Format][]string{chat: {"stream_options"}}},
-	{ID: "groq", Name: "Groq", BaseURL: "https://api.groq.com/openai/v1", Formats: []dialect.Format{chat}, Auth: "bearer", Directory: "groq", CacheTTL: 5 * time.Minute},
-	{ID: "together", Name: "Together AI", BaseURL: "https://api.together.xyz/v1", Formats: []dialect.Format{chat}, Auth: "bearer", Directory: "togetherai", CacheTTL: 5 * time.Minute},
-	{ID: "fireworks", Name: "Fireworks", BaseURL: "https://api.fireworks.ai/inference/v1", Formats: []dialect.Format{chat, responses, messages}, Auth: "bearer", Directory: "fireworks-ai", CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
+	{ID: "mistral", Name: "Mistral", BaseURL: "https://api.mistral.ai/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Transcriptions}, Auth: "bearer", Directory: "mistral", CacheTTL: 5 * time.Minute, Rejects: map[dialect.Format][]string{chat: {"stream_options"}}},
+	{ID: "groq", Name: "Groq", BaseURL: "https://api.groq.com/openai/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Transcriptions, caps.Translations, caps.Speaking}, Auth: "bearer", Directory: "groq", CacheTTL: 5 * time.Minute},
+	{ID: "together", Name: "Together AI", BaseURL: "https://api.together.xyz/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images}, Auth: "bearer", Directory: "togetherai", CacheTTL: 5 * time.Minute},
+	{ID: "fireworks", Name: "Fireworks", BaseURL: "https://api.fireworks.ai/inference/v1", Formats: []dialect.Format{chat, responses, messages}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations}, Auth: "bearer", Directory: "fireworks-ai", CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
 	{ID: "cerebras", Name: "Cerebras", BaseURL: "https://api.cerebras.ai/v1", Formats: []dialect.Format{chat}, Auth: "bearer", Directory: "cerebras", CacheTTL: 5 * time.Minute},
-	{ID: "vllm", Name: "vLLM", Formats: []dialect.Format{chat, responses, messages}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "sglang", Name: "SGLang", Formats: []dialect.Format{chat}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "llamacpp", Name: "llama.cpp", Formats: []dialect.Format{chat, messages, responses}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: llamaRejects},
-	{ID: "ollama", Name: "Ollama", Formats: []dialect.Format{chat}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "lmstudio", Name: "LM Studio", Formats: []dialect.Format{chat}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "custom", Name: "Other, OpenAI-compatible", Formats: []dialect.Format{chat}, Auth: "bearer", FetchMedia: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
+	{ID: "cohere", Name: "Cohere", BaseURL: "https://api.cohere.com/v2", Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "bearer", Directory: "cohere"},
+	{ID: "voyage", Name: "Voyage AI", BaseURL: "https://api.voyageai.com/v1", Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "bearer", Directory: "voyageai"},
+	{ID: "jina", Name: "Jina AI", BaseURL: "https://api.jina.ai/v1", Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "bearer", Directory: "jina"},
+	{ID: "vllm", Name: "vLLM", Formats: []dialect.Format{chat, responses, messages}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "sglang", Name: "SGLang", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "llamacpp", Name: "llama.cpp", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Speaking}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: llamaRejects},
+	{ID: "ollama", Name: "Ollama", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "lmstudio", Name: "LM Studio", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "whispercpp", Name: "whisper.cpp", Services: []caps.Service{caps.Transcriptions, caps.Translations}, Auth: "none", Own: true, FetchMedia: true},
+	{ID: "sdcpp", Name: "stable-diffusion.cpp", Services: []caps.Service{caps.Images, caps.ImageEdits}, Auth: "none", Own: true, FetchMedia: true},
+	{ID: "custom", Name: "Other, OpenAI-compatible", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits}, Auth: "bearer", FetchMedia: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
 }
 
 // KindOf returns the preset, or the general one for an unknown ID.
@@ -111,20 +118,34 @@ func Rejects(e *store.Endpoint, mem *store.Member, f dialect.Format, learned []s
 	return slices.Concat(KindOf(e.Kind).Rejects[f], mem.Rejects, learned)
 }
 
+var refusing = []string{"not supported", "unsupported", "not support", "deprecated", "not permitted", "unrecognized", "unknown parameter", "unknown field", "unexpected role", "cannot both be specified", "not allowed"}
+
+// Refused returns the name of the setting that a member says it doesn't know or
+// take, or nothing.
+func Refused(e *dialect.APIError) string {
+	msg := strings.ToLower(e.Message)
+	if e.Class != dialect.BadRequest || !strings.HasPrefix(e.Code, "unsupported") && e.Code != "unknown_parameter" &&
+		!slices.ContainsFunc(refusing, func(w string) bool { return strings.Contains(msg, w) }) {
+		return ""
+	}
+	name := e.Param
+	if name == "" {
+		name = quoted(e.Message)
+	}
+	return strings.TrimSuffix(name, ".")
+}
+
 // Learn reads a rejection and returns the settings to leave out next time, or
 // nothing when the request itself was at fault. sent is the request's own
 // reasoning level.
 func Learn(f dialect.Format, e *dialect.APIError, sent string) []string {
-	if e.Class != dialect.BadRequest {
+	name := Refused(e)
+	if name == "" {
 		return nil
 	}
 	msg := strings.ToLower(e.Message)
 	about := func(words ...string) bool {
 		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(msg, w) })
-	}
-	if !strings.HasPrefix(e.Code, "unsupported") && e.Code != "unknown_parameter" &&
-		!about("not supported", "unsupported", "not support", "deprecated", "not permitted", "unrecognized", "unknown parameter", "unknown field", "unexpected role", "cannot both be specified", "not allowed") {
-		return nil
 	}
 	switch {
 	case about("cannot both be specified") && about("top_p"):
@@ -142,11 +163,7 @@ func Learn(f dialect.Format, e *dialect.APIError, sent string) []string {
 	case about("prefill", "must end with a user message"):
 		return []string{"prefill"}
 	}
-	name := e.Param
-	if name == "" {
-		name = quoted(e.Message)
-	}
-	switch name = strings.TrimSuffix(name, "."); name {
+	switch name {
 	case "reasoning_effort", "reasoning.effort", "output_config.effort":
 		if sent != "" && sent != "none" {
 			return []string{name + "." + sent}

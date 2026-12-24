@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -63,6 +64,26 @@ type Call struct {
 	// Login is the agent's own, for a Claude plan. Other endpoints never get it.
 	Login string
 	Query string // of the agent's request, also only for a Claude plan
+
+	// Parts are a body in pieces, instead of Body, so that a large upload need
+	// not be copied. Type is its content type.
+	Parts [][]byte
+	Type  string
+	// Bearer sends the key in Authorization, whatever the endpoint's usual way.
+	Bearer bool
+}
+
+// body returns the request body and its length. It can be called again.
+func (c *Call) body() (io.Reader, int64) {
+	if c.Parts == nil {
+		return bytes.NewReader(c.Body), int64(len(c.Body))
+	}
+	var all []io.Reader
+	n := 0
+	for _, p := range c.Parts {
+		all, n = append(all, bytes.NewReader(p)), n+len(p)
+	}
+	return io.MultiReader(all...), int64(n)
 }
 
 // Stream is a reply that has started.
@@ -118,10 +139,13 @@ func (c *Client) request(ctx context.Context, call Call, path string) (*http.Req
 			addr += "?" + call.Query
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", addr, bytes.NewReader(call.Body))
+	body, size := call.body()
+	req, err := http.NewRequestWithContext(ctx, "POST", addr, body)
 	if err != nil {
 		return nil, &dialect.APIError{Class: dialect.Unreachable, Message: "The endpoint's address is not valid."}
 	}
+	req.ContentLength = size
+	req.GetBody = func() (io.ReadCloser, error) { b, _ := call.body(); return io.NopCloser(b), nil }
 	if own {
 		for k, v := range call.Header {
 			if startsWith(k, aboutClaude...) || slices.Contains(alsoClaude, k) {
@@ -143,9 +167,13 @@ func (c *Client) request(ctx context.Context, call Call, path string) (*http.Req
 				}
 			}
 		}
+		if call.Bearer {
+			own := *e
+			own.Auth, e = "bearer", &own
+		}
 		c.sign(req, e, call.Format, c.secret(e.ID))
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", cmp.Or(call.Type, "application/json"))
 	return req, nil
 }
 
@@ -193,7 +221,7 @@ func (c *Client) Open(ctx context.Context, call Call) (*Stream, *dialect.APIErro
 
 // Post sends a call to another path and returns the reply as it comes.
 func (c *Client) Post(ctx context.Context, call Call, path string) (*Stream, *dialect.APIError) {
-	ctx = context.WithValue(ctx, connectKey{}, 5*time.Second)
+	ctx = context.WithValue(ctx, connectKey{}, cmp.Or(call.Connect, 5*time.Second))
 	req, fail := c.request(ctx, call, path)
 	if fail != nil {
 		return nil, fail

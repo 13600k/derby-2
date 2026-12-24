@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
 	"github.com/13600k/derby-2/internal/store"
 	"github.com/13600k/derby-2/internal/upstream"
@@ -36,9 +37,19 @@ type health struct {
 	Cached    float64 `json:"cached,omitzero"`
 	Prompt    float64 `json:"prompt,omitzero"`
 
+	Alike map[string]likeness `json:"alike,omitzero"` // to the reference vectors with this ID
+
 	active  int
+	looked  time.Time // when its vectors were last compared, or that was tried
 	testing bool
 	told    bool // Claude Code has heard that this login was refused
+}
+
+// likeness says how close a member's vectors are to a reference.
+type likeness struct {
+	Value  float64   `json:"value"`
+	At     time.Time `json:"at"`
+	Tokens int       `json:"tokens"` // in the text that goes along with requests
 }
 
 // place is where a conversation was last served.
@@ -109,7 +120,7 @@ func (s *State) Changed() <-chan struct{} {
 func (s *State) resting(c *candidate) *health {
 	var worst *health
 	for _, h := range []*health{s.health[c.e.ID], s.health[target(c.e, c.m)], s.logins[target(c.e, c.m)+" "+c.login]} {
-		if h == nil || !h.Test && !h.Until.After(s.now()) {
+		if h == nil || !(h.Test && c.testable()) && !h.Until.After(s.now()) {
 			continue
 		}
 		if worst == nil || h.Until.After(worst.Until) {
@@ -117,6 +128,12 @@ func (s *State) resting(c *candidate) *health {
 		}
 	}
 	return worst
+}
+
+// testable reports whether the router may test a member by itself. It can't use
+// another person's login, and pictures cost money.
+func (c *candidate) testable() bool {
+	return c.login == "" && (c.model == nil || c.model.Type != caps.Image)
 }
 
 func double(base, most time.Duration, n int) time.Duration {
@@ -206,7 +223,7 @@ func (s *State) Fail(c *candidate, err *dialect.APIError, started time.Time) (te
 		h.Fails++ // requests that were already under way count as one failure
 	}
 	rest, _, test := remedy(err, e.Kind, h.Fails, now)
-	test = test && c.login == "" // the router can't test a plan; the next request does
+	test = test && c.testable() // otherwise the next request does it
 	h.Class, h.Message, h.Since, h.ResetAt, h.Test = err.Class, err.Message, now, err.ResetAt, test
 	if h.ResetAt.IsZero() && err.RetryAfter > 0 {
 		h.ResetAt = now.Add(err.RetryAfter)
@@ -278,7 +295,7 @@ func (s *State) Clear(endpointID string) {
 	for k, h := range s.health {
 		if k == endpointID || len(k) > len(endpointID) && k[:len(endpointID)+1] == endpointID+" " {
 			h.recover()
-			h.Learned = nil
+			h.Learned, h.Alike, h.looked = nil, nil, time.Time{}
 		}
 	}
 	maps.DeleteFunc(s.logins, func(k string, _ *health) bool { return strings.HasPrefix(k, endpointID+" ") })
@@ -337,7 +354,7 @@ func (s *State) remember(m map[string]place, key string, p place) {
 
 // Status is a member's condition, for people and metrics.
 type Status struct {
-	State     string        `json:"state"` // ready, resting, testing or off
+	State     string        `json:"state"` // ready, resting, testing, different or off
 	Class     dialect.Class `json:"class"`
 	Message   string        `json:"message"`
 	Since     *time.Time    `json:"since"`
@@ -352,6 +369,7 @@ type Status struct {
 	Success   float64       `json:"success_rate"`
 	Measured  bool          `json:"measured"`
 	Learned   []string      `json:"learned"`
+	Alike     *float64      `json:"alike"` // how close its vectors are to the reference, if they were compared
 }
 
 func when(t time.Time) *time.Time {
@@ -375,7 +393,8 @@ func (s *State) Statuses(cfg *store.Config) map[string]Status {
 	out := map[string]Status{}
 	for i := range cfg.Models {
 		for j := range cfg.Models[i].Members {
-			m := &cfg.Models[i].Members[j]
+			model := &cfg.Models[i]
+			m := &model.Members[j]
 			e := cfg.Endpoint(m.EndpointID)
 			if e == nil {
 				continue
@@ -398,11 +417,17 @@ func (s *State) Statuses(cfg *store.Config) map[string]Status {
 					st.Waiting++
 				}
 			}
-			if h := s.resting(&candidate{e: e, m: m, login: s.recent[target(e, m)]}); h != nil {
+			if h := s.resting(&candidate{e: e, m: m, model: model, login: s.recent[target(e, m)]}); h != nil {
 				st.State, st.Class, st.Message = "resting", h.Class, h.Message
 				st.Since, st.Until, st.ResetAt = when(h.Since), when(h.Until), when(h.ResetAt)
 				if h.Test {
 					st.State = "testing"
+				}
+			}
+			if l, ok := s.alike(model, e, m); ok {
+				if st.Alike = &l.Value; l.Value < store.SameVectors {
+					st.State, st.Class = "different", dialect.Different
+					st.Message = "Its vectors are not those of the other members, so it is not used. It probably runs another model."
 				}
 			}
 			if !e.Enabled || !m.Enabled {
@@ -458,24 +483,55 @@ func (s *State) Import(in Saved) {
 	}
 }
 
-// due returns the members whose rest is over and that need a test.
+// alike returns what is known about a member's vectors. It is called with the
+// lock held.
+func (s *State) alike(m *store.LogicalModel, e *store.Endpoint, mem *store.Member) (l likeness, ok bool) {
+	if h := s.health[target(e, mem)]; h != nil && m.Reference != nil && m.Type == caps.Embedding {
+		l, ok = h.Alike[m.Reference.ID]
+	}
+	return l, ok
+}
+
+const (
+	compareEvery = 24 * time.Hour
+	compareAgain = 10 * time.Minute // when it could not be done
+)
+
+// due returns the members whose rest is over and that need a test, and those
+// whose vectors should be compared.
 func (s *State) due(cfg *store.Config) (out []candidate) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	taken := map[*health]bool{}
+	taken, now := map[*health]bool{}, s.now()
 	for i := range cfg.Models {
-		for j := range cfg.Models[i].Members {
-			m := &cfg.Models[i].Members[j]
+		model := &cfg.Models[i]
+		for j := range model.Members {
+			m := &model.Members[j]
 			e := cfg.Endpoint(m.EndpointID)
 			if e == nil || !e.Enabled || !m.Enabled {
 				continue
 			}
-			h := s.resting(&candidate{e: e, m: m})
-			if h == nil || !h.Test || h.testing || h.Until.After(s.now()) || taken[h] {
+			c := candidate{e: e, m: m, model: model, kind: upstream.KindOf(e.Kind), caps: m.Caps()}
+			h := s.resting(&c)
+			switch {
+			case h != nil && (!h.Test || h.Until.After(now)):
+				continue
+			case h == nil && model.Type != caps.Embedding:
+				continue
+			case h == nil:
+				h = s.at(target(e, m))
+				if l, ok := s.alike(model, e, m); ok && now.Sub(l.At) < compareEvery || now.Sub(h.looked) < compareAgain {
+					continue
+				}
+			}
+			if h.testing || taken[h] {
 				continue
 			}
+			c.health = h
 			taken[h], h.testing = true, true
-			out = append(out, candidate{e: e, m: m, health: h, kind: upstream.KindOf(e.Kind)})
+			if out = append(out, c); model.Type == caps.Embedding && model.Reference == nil {
+				break // the first member makes the reference
+			}
 		}
 	}
 	return out

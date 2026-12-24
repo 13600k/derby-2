@@ -31,6 +31,7 @@ const (
 	Denied       Class = "denied"  // the agent's own key was refused
 	Limited      Class = "limited" // a limit set on the agent's key
 	Loop         Class = "loop"
+	Different    Class = "vectors_differ" // its vectors are not those of the model
 )
 
 // APIError is a failure in a form every codec can express.
@@ -181,7 +182,7 @@ var (
 		"access_transparency_not_approved", "human_review_exemption_not_approved", "storage_not_approved", "cmek_not_approved",
 	}
 	tooLongText = regexp.MustCompile(`prompt is too long|maximum context length|exceeds? the (available )?context|exceeds the maximum number of tokens|` +
-		`context (window|length|size) (is |was )?(exceeded|limit)|exceeds? (the )?(model's )?(maximum )?context|input is too long|longer than the model's context`)
+		`context (window|length|size) (is |was )?(exceeded|limit)|exceeds? (the )?(model's )?(maximum )?context|input is too long|longer than the model's context|is too large to process`)
 	regainText = regexp.MustCompile(`regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC`)
 )
 
@@ -216,6 +217,9 @@ func Classify(f Format, status int, h http.Header, body []byte) *APIError {
 	}
 
 	e := &APIError{Status: status, Type: w.Type, Code: code, Message: w.Message, Param: w.Param, Raw: slices.Clone(body)}
+	if text := strings.TrimSpace(string(body)); e.Message == "" && strings.HasPrefix(h.Get("Content-Type"), "text/plain") && text != "" {
+		e.Message = strings.ToValidUTF8(text[:min(len(text), 300)], "")
+	}
 	if e.Message == "" {
 		e.Message = "The member answered with status " + strconv.Itoa(status) + " and no explanation."
 	}

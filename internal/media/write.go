@@ -417,3 +417,6 @@ func CommonAudio(members []caps.Set) string {
 	}
 	return "mp3"
 }
+
+// Asked is the format the member was asked for.
+func (p *Plan) Asked() string { return p.ask }

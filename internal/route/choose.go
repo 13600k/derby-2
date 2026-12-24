@@ -26,6 +26,8 @@ type candidate struct {
 	index  int
 	health *health
 	login  string // stands for the agent's own login, on a Claude plan
+	model  *store.LogicalModel
+	why    string // why it can't be used at all
 
 	plain bool // send no earlier reasoning
 	tight bool // it found the conversation too long
@@ -55,7 +57,7 @@ func candidates(j *Job) (out []*candidate, lacking map[string]string) {
 		if e == nil || !e.Enabled || !m.Enabled {
 			continue
 		}
-		c := &candidate{e: e, m: m, kind: upstream.KindOf(e.Kind), caps: m.Caps(), index: i}
+		c := &candidate{e: e, m: m, kind: upstream.KindOf(e.Kind), caps: m.Caps(), index: i, model: j.Model}
 		switch {
 		case m.Format != "":
 			c.format = m.Format
@@ -166,6 +168,11 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		return float64(s.at(target(c.e, c.m)).active) / float64(max(c.m.Room(), 1))
 	}
 	price := func(c *candidate) float64 { // agents read far more than they write
+		for _, k := range []string{"price_image", "price_minute", "price_characters", "price_search"} {
+			if v, ok := c.caps.Num(k); ok {
+				return v
+			}
+		}
 		in, ok := c.caps.Num("price_input")
 		out, _ := c.caps.Num("price_output")
 		if !ok {
@@ -198,7 +205,7 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 	})
 
 	best := free[0]
-	if j.Model.Stickiness != store.NotSticky {
+	if j.Media == nil && j.Model.Stickiness != store.NotSticky {
 		p, known := s.places[j.conversation()]
 		if known && j.Model.Stickiness == store.WhileCached && !now.Before(p.Until) {
 			known = false
@@ -220,7 +227,7 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 	}
 	s.at(target(best.e, best.m)).active++
 	s.served(j)
-	if !j.Identity.Main() {
+	if j.Media == nil && !j.Identity.Main() {
 		// Remember the start at once, so that subagents launched together meet.
 		key := j.Model.ID + " " + j.Identity.Prefix
 		if p, ok := s.starts[key]; !ok || !now.Before(p.Until) || p.Member == best.m.ID {
@@ -324,6 +331,10 @@ func (s *State) exhausted(j *Job, all []*candidate, last *dialect.APIError) *dia
 	var why []string
 	var soonest time.Time
 	for _, c := range all {
+		if c.why != "" {
+			why = append(why, c.name()+": "+c.why)
+			continue
+		}
 		reason := "failed on this request"
 		if h := s.resting(c); h != nil {
 			reason = strings.ReplaceAll(string(h.Class), "_", " ")

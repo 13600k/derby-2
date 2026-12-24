@@ -20,6 +20,7 @@ import (
 	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
 	"github.com/13600k/derby-2/internal/handoff"
+	"github.com/13600k/derby-2/internal/media"
 	"github.com/13600k/derby-2/internal/session"
 	"github.com/13600k/derby-2/internal/store"
 	"github.com/13600k/derby-2/internal/upstream"
@@ -38,6 +39,9 @@ type Engine struct {
 	KeepAlive time.Duration
 	// Queue is the longest a request waits for room on a full server.
 	Queue time.Duration
+	// Settle stores the reference of an embedding model that has none, and
+	// returns the one that counts from now on.
+	Settle func(modelID string, ref *store.Reference) (*store.Reference, error)
 
 	refused *tokens
 	sigMu   sync.Mutex
@@ -45,7 +49,8 @@ type Engine struct {
 }
 
 func NewEngine(c *upstream.Client, f *upstream.Fetcher, s *dialect.Sealer) *Engine {
-	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), Summaries: handoff.NewSummaries(), KeepAlive: 15 * time.Second, Queue: 10 * time.Minute, refused: newTokens(), sigs: map[string]string{}}
+	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), Summaries: handoff.NewSummaries(), KeepAlive: 15 * time.Second, Queue: 10 * time.Minute, refused: newTokens(), sigs: map[string]string{},
+		Settle: func(_ string, ref *store.Reference) (*store.Reference, error) { return ref, nil }}
 }
 
 // Info describes a reply as it begins.
@@ -56,6 +61,8 @@ type Info struct {
 	// Shortened is how many turns were replaced by a summary.
 	Shortened int
 	Header    http.Header // what Anthropic said about a Claude plan
+	// Type is the content type of a reply that is not a language model's.
+	Type string
 }
 
 // Sink receives a streamed reply.
@@ -77,6 +84,9 @@ type Job struct {
 	Identity session.Identity
 	Sink     Sink // needed when Request.Stream is set
 	Keep     bool // also return the whole reply of a streamed request
+	// Media is the request to a model of another type. Format, Body and Request
+	// are empty then.
+	Media *media.Request
 
 	// Login is Claude Code's own, and only a Claude plan gets it. It is not
 	// kept, logged or shown anywhere.
@@ -123,7 +133,8 @@ type Result struct {
 	// Direct means Err is Anthropic's answer to Claude Code's own login, which
 	// has to hear it unchanged.
 	Direct bool
-	Cost   float64 // of every attempt
+	Cost   float64    // of every attempt
+	Used   media.Used // for models of other types
 	// Extra is the number of tokens spent on summaries.
 	Extra int
 	// Estimated means a reply ended early and its tokens were counted from the
@@ -352,7 +363,7 @@ func (e *Engine) hold(ctx context.Context, w *writer, at time.Time, changed <-ch
 		case <-timer.C:
 			return true
 		case <-alive.C:
-			if w.quiet(e.KeepAlive) && w.ping() != nil {
+			if w != nil && w.quiet(e.KeepAlive) && w.ping() != nil {
 				return false
 			}
 		}
@@ -926,7 +937,8 @@ func (e *Engine) Watch(ctx context.Context, config func() *store.Config, every t
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			for _, c := range e.State.due(config()) {
+			cfg := config()
+			for _, c := range e.State.due(cfg) {
 				go func() {
 					defer e.State.tested(c)
 					defer func() {
@@ -934,10 +946,10 @@ func (e *Engine) Watch(ctx context.Context, config func() *store.Config, every t
 							e.State.Fail(&c, unreadable(c.e.Name, v), e.State.now())
 						}
 					}()
-					ctx, cancel := context.WithTimeout(ctx, seconds(c.m.Timers.OrDefault().FirstToken))
+					ctx, cancel := context.WithTimeout(ctx, seconds(c.m.Timers.For(c.model.Type).FirstToken))
 					defer cancel()
 					start := e.State.now()
-					err := e.Client.Check(ctx, c.e, c.m)
+					err := e.Test(ctx, cfg, c.model, c.m)
 					switch {
 					case err == nil || !err.Class.FailOver(): // a complaint about the test itself still proves it is up
 						e.State.Succeed(&c, Outcome{Started: start})

@@ -133,3 +133,21 @@ func hum() []byte {
 	}
 	return b
 }
+
+// AlikeStart compares a vector with one that may have been shortened on
+// request, which keeps its first numbers.
+func AlikeStart(full, v Vector) float64 {
+	if len(v) >= len(full) {
+		return Alike(full, v)
+	}
+	var dot, x, y float64
+	for i := range v {
+		dot += float64(full[i]) * float64(v[i])
+		x += float64(full[i]) * float64(full[i])
+		y += float64(v[i]) * float64(v[i])
+	}
+	if x == 0 || y == 0 {
+		return 0
+	}
+	return dot / math.Sqrt(x*y)
+}

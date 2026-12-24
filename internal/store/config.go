@@ -53,7 +53,7 @@ type Endpoint struct {
 	// doesn't lose it. The copy contains the prompt.
 	SaveEveryTurn bool `json:"save_every_turn"`
 	// Services are the other APIs it serves. Nil means that it was not looked up.
-	Services []caps.Service `json:"services"`
+	Services []caps.Service `json:"services,omitzero"`
 }
 
 type Placement string
@@ -151,14 +151,28 @@ type Timers struct {
 
 var DefaultTimers = Timers{Connect: 5, FirstToken: 120, Thinking: 600, Gap: 60}
 
-func (t Timers) OrDefault() Timers {
+func (t Timers) OrDefault() Timers { return t.For(caps.Language) }
+
+// TimersFor are the defaults for a type of model. An hour of speech or a large
+// picture takes a while, and nothing comes before it is done.
+func TimersFor(t caps.Type) Timers {
+	d := DefaultTimers
+	if t == caps.Transcription || t == caps.Image {
+		d.FirstToken = 600
+	}
+	return d
+}
+
+// For fills in the defaults of a type of model.
+func (t Timers) For(typ caps.Type) Timers {
+	std := TimersFor(typ)
 	pick := func(v, d float64) float64 {
 		if v > 0 {
 			return v
 		}
 		return d
 	}
-	return Timers{pick(t.Connect, DefaultTimers.Connect), pick(t.FirstToken, DefaultTimers.FirstToken), pick(t.Thinking, DefaultTimers.Thinking), pick(t.Gap, DefaultTimers.Gap)}
+	return Timers{pick(t.Connect, std.Connect), pick(t.FirstToken, std.FirstToken), pick(t.Thinking, std.Thinking), pick(t.Gap, std.Gap)}
 }
 
 type LoopAction string

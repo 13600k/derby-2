@@ -51,6 +51,7 @@ type Options struct {
 	Delay  time.Duration // pause between pieces of a reply
 	Window int           // tokens that fit, 0 for any number
 	Llama  *Llama        // when set, it also acts like a llama.cpp server with slots
+	Others Others        // for the APIs beside those for language models
 }
 
 // Seen is one request the server received.
@@ -70,6 +71,8 @@ type Server struct {
 	seen     []*Seen
 	prefixes map[string]bool
 	release  chan struct{}
+	count    int    // requests until later becomes the mode
+	later    string // empty when nothing will change
 }
 
 func New(o Options) *Server {
@@ -84,6 +87,13 @@ func (s *Server) Set(model, mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.modes[model] = mode
+}
+
+// After puts every model into a mode once n more requests were answered.
+func (s *Server) After(n int, mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.count, s.later = n, mode
 }
 
 // RetryAfter sets the header sent with rate limits.
@@ -107,6 +117,9 @@ func (s *Server) Requests() []*Seen {
 func (s *Server) mode(model string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.count--; s.count < 0 && s.later != "" {
+		s.modes[""], s.later = s.later, ""
+	}
 	if m := s.modes[model]; m != "" {
 		return m
 	}
@@ -116,7 +129,7 @@ func (s *Server) mode(model string) string {
 	name, _, _ := strings.Cut(model, ":")
 	switch name {
 	case RateLimit, Quota, Overloaded, Auth, Forbidden, Broken, NoModel, SlowFirst, Pings, Stall, Cut, CutEarly, ErrorFirst, ErrorMid, TooLong,
-		BadRequest, NoSampling, NoOld, Refuse, RefuseTool, Tool, Think, SilentThink, Long:
+		BadRequest, NoSampling, NoOld, Refuse, RefuseTool, Tool, Think, SilentThink, Long, Ignore, Fewer:
 		return name
 	}
 	return OK
@@ -194,7 +207,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		format = gemini
 		model = strings.TrimSuffix(path[strings.LastIndex(path, "/")+1:], ":streamGenerateContent")
 	default:
-		http.NotFound(w, r)
+		if r.Method != "POST" || !s.other(w, r, path, body) {
+			http.NotFound(w, r)
+		}
 		return
 	}
 	var in obj
