@@ -18,6 +18,7 @@ type Fixer struct {
 type fixBlock struct {
 	in, out  int
 	kind     BlockKind
+	callID   string
 	args     string // everything seen so far, for freeform tools
 	any      bool   // some argument text was seen
 	freeform bool
@@ -119,6 +120,7 @@ func (f *Fixer) start(e Event) Event {
 			call.ID = base + "_" + strconv.Itoa(k)
 		}
 		f.used[call.ID] = true
+		b.callID = call.ID
 		block.Call = &call
 	case KindThinking:
 		th := *block.Thinking
@@ -135,6 +137,9 @@ func (f *Fixer) close(out []Event) []Event {
 		return out
 	}
 	f.open = nil
+	if b.kind == KindToolCall && b.token != "" && f.meta.KeepSignature != nil {
+		f.meta.KeepSignature(b.callID, b.token)
+	}
 	switch {
 	case b.kind == KindToolCall && b.freeform:
 		out = append(out, Event{Kind: EvDelta, Index: b.out, Delta: freeformText(b.args)})

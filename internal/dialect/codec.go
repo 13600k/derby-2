@@ -94,6 +94,9 @@ type ReplyMeta struct {
 	Request *Request
 	Origin  Origin
 	Sealer  *Sealer
+	// KeepSignature receives provider tokens bound to a tool call, which no
+	// agent-facing format can carry.
+	KeepSignature func(callID, token string)
 }
 
 // Unsupported means a member cannot serve this request at all.
@@ -110,6 +113,8 @@ func For(f Format) Codec {
 		return chatCodec{}
 	case Responses:
 		return responsesCodec{}
+	case Gemini:
+		return geminiCodec{}
 	}
 	return nil
 }
