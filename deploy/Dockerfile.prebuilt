@@ -1,0 +1,9 @@
+# Packs bin/linux/derby2, which `make linux` builds. deploy.sh uses this.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+COPY --chown=65532:65532 deploy/empty /data
+COPY --chown=65532:65532 deploy/empty /keys
+COPY bin/linux/derby2 /derby2
+VOLUME ["/data", "/keys"]
+EXPOSE 8420 8421
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s CMD ["/derby2", "health"]
+ENTRYPOINT ["/derby2"]

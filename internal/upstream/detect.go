@@ -2,12 +2,14 @@ package upstream
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,6 +215,26 @@ type listed struct {
 		FType   string `json:"ftype"`
 	} `json:"meta"`
 	Capabilities map[string]any `json:"capabilities"`
+}
+
+// UnmarshalJSON reads each field on its own. Servers disagree about types, and
+// one odd field must not hide the model, let alone the whole list.
+func (l *listed) UnmarshalJSON(b []byte) error {
+	var raw map[string]jsontext.Value
+	if json.Unmarshal(b, &raw) != nil {
+		return nil // not an object, so it has no ID and is skipped
+	}
+	v := reflect.ValueOf(l).Elem()
+	for i := range v.NumField() {
+		x, ok := raw[v.Type().Field(i).Tag.Get("json")]
+		if !ok {
+			continue
+		}
+		if f := reflect.New(v.Field(i).Type()); json.Unmarshal(x, f.Interface()) == nil {
+			v.Field(i).Set(f.Elem())
+		}
+	}
+	return nil
 }
 
 // Models lists what an endpoint offers and what it says about each model.

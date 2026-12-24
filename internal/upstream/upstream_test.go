@@ -254,3 +254,38 @@ func TestFacts(t *testing.T) {
 		t.Fatal("missing a known fact")
 	}
 }
+
+// TestRealModelLists holds what servers really send, cut down.
+func TestRealModelLists(t *testing.T) {
+	for name, c := range map[string]struct {
+		kind, body string
+		ids        string
+		context    int
+	}{
+		"llama.cpp": {"llamacpp", `{"models":[{"name":"q","model":"q","size":"","tags":[""],"capabilities":["completion"],"details":{"families":[""]}}],"object":"list","data":[{"id":"q","aliases":["q"],"object":"model","architecture":{"input_modalities":["text"],"output_modalities":["text"]},"meta":{"n_ctx":32768,"n_ctx_train":40960,"ftype":"Q8_0"}}]}`, "q", 32768},
+		"mistral":   {"mistral", `{"object":"list","data":[{"id":"m","max_context_length":131072,"capabilities":{"function_calling":true}}]}`, "m", 131072},
+		"together":  {"together", `[{"id":"t","context_length":4096,"pricing":{"input":0.1}}]`, "t", 4096},
+		"odd types": {"custom", `{"data":[{"id":"a","context_length":"8k","pricing":[],"thinking":{"x":1},"meta":7},{"id":3},null,"x",{"id":"b","context_window":9}]}`, "a b", 0},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasSuffix(r.URL.Path, "/models") {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = io.WriteString(w, c.body)
+		}))
+		got, err := NewClient("t", func(string) string { return "" }).Models(t.Context(), &store.Endpoint{ID: "e", Kind: c.kind, BaseURL: srv.URL + "/v1", Auth: "none"}, "")
+		srv.Close()
+		var ids []string
+		for _, f := range got {
+			ids = append(ids, f.ID)
+		}
+		if err != nil || strings.Join(ids, " ") != c.ids {
+			t.Errorf("%s: %v %v", name, ids, err)
+			continue
+		}
+		if n, _ := got[0].Reported.Int("context_window"); n != c.context {
+			t.Errorf("%s: context %d", name, n)
+		}
+	}
+}
