@@ -34,6 +34,9 @@ async function start(): Promise<[Rig, () => void]> {
     running.push(spawn(join(bin, 'fakellm'), ['-addr', `127.0.0.1:${p}`, '-name', name, '-delay', '2ms'], { stdio: 'ignore' }));
     fakes.push(`http://127.0.0.1:${p}`);
   }
+  const llamas = [await port(), await port()].map((p) => `127.0.0.1:${p}`); // fakes 4 and 5 share a cache folder
+  running.push(spawn(join(bin, 'fakellm'), ['-addr', `127.0.0.1:${await port()}`, '-delay', '2ms', '-llamas', llamas.join()], { stdio: 'ignore' }));
+  fakes.push(...llamas.map((l) => `http://${l}`));
   const a = await port(), b = await port();
   const main = spawn(join(bin, 'derby2'), [], { stdio: ['ignore', 'ignore', 'pipe'], env: { DERBY2_DATA: join(dir, 'data'), DERBY2_KEY_FILE: join(dir, 'keys/master.key'), DERBY2_AGENT_ADDR: `127.0.0.1:${a}`, DERBY2_ADMIN_ADDR: `127.0.0.1:${b}`, DERBY2_DRAIN: '1s' } });
   running.push(main);
@@ -44,7 +47,7 @@ async function start(): Promise<[Rig, () => void]> {
   let cookie = '';
   const rig: Rig = {
     admin, agents, fakes, code: /code=([A-Z0-9-]+)/.exec(log)![1]!,
-    mode: (i, model, mode, retry) => fetch(`${fakes[i]}/_control?model=${model}&mode=${mode}${retry === undefined ? '' : `&retry_after=${retry}`}`),
+    mode: (i, model, mode, retry) => fetch(`${fakes[i]}/_control?model=${model}&mode=${encodeURIComponent(mode)}${retry === undefined ? '' : `&retry_after=${retry}`}`),
     ask: async (key, body, headers = {}) => { const r = await fetch(`${agents}/v1/messages`, { method: 'POST', headers: { 'x-api-key': key, 'content-type': 'application/json', ...headers }, body: JSON.stringify({ max_tokens: 200, ...body }) }); await r.text(); return r; },
     api: async (method, path, body) => {
       const r = await fetch(`${admin}/api${path}`, { method, headers: { 'content-type': 'application/json', cookie }, body: body === undefined ? undefined : JSON.stringify(body) });

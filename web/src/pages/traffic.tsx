@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { call, enc, get, known, useAction, type Request, type Session } from '../api';
+import { call, enc, get, known, useAction, type Attempt, type Request, type Session } from '../api';
 import { ago, clock, compact, count, formats, moment, money, ms, num, percent, reason } from '../format';
 import { A, Button, Check, Dialog, Empty, Icon, Page, Problem, Runner, Segments, Select, ServedBy, go, useShared } from '../ui';
 
@@ -12,6 +12,7 @@ export function Outcome({ r }: { r: Request }) {
     <span className="outcome">
       {r.class ? <span className={bad ? 'condition bad' : 'faint'}>{bad && <Icon name="stop" />}<span>{reason(r.class)}</span></span> : <span>Answered</span>}
       {r.tries > 1 && <span className="tag"><Icon name="move" />{count(r.tries, 'attempt')}</span>}
+      {r.flags.includes('shortened') && <span className="tag"><Icon name="fold" />Shortened</span>}
       {r.flags.includes('loop') && <span className="tag"><Icon name="loop" />Loop</span>}
       {r.flags.includes('refusal') && <span className="tag"><Icon name="shield" />Refused</span>}
     </span>
@@ -54,6 +55,20 @@ export function RequestTable({ list, without }: { list: Request[]; without?: 'mo
   );
 }
 
+/** How a conversation got to this member, when that took more than sending it. */
+function Moved({ a }: { a: Attempt }) {
+  const c = a.cache, s = a.shortened;
+  const notes = [
+    a.resumed && 'Went on with the reply where the last member stopped',
+    c?.how === 'moved' && `Its cache moved here: ${num(c.tokens)} tokens in ${ms(c.ms) || '0 ms'}`,
+    c?.how === 'restored' && `Its cache was loaded from the saved copy: ${num(c.tokens)} tokens in ${ms(c.ms) || '0 ms'}`,
+    c?.how === 'shared' && `Found ${num(c.tokens)} tokens in the shared cache`,
+    c?.how === 'failed' && 'Its cache could not be moved, so the prompt was read again',
+    s && !a.class && (s.parts ? `Summarised the first ${count(s.turns, 'turn')} to make them fit, in ${ms(s.duration_ms) || '0 ms'} and with ${count(s.tokens, 'token')}` : `The first ${count(s.turns, 'turn')} are replaced by the summary made earlier`),
+  ].filter(Boolean);
+  return <>{notes.map((n) => <span key={String(n)} className="sub">{n}</span>)}</>;
+}
+
 function Detail({ id, onClose }: { id: string; onClose: () => void }) {
   const { state } = useShared();
   const { data: r, error } = useQuery({ queryKey: ['request', id], queryFn: get<Request>(`/requests/${id}`) });
@@ -70,7 +85,7 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
           {r.detail.attempts.length === 0 && <p className="hint">It never reached a member.</p>}
           <ol className="attempts">{r.detail.attempts.map((a, i) => (
             <li key={i}><Runner endpoint={state.endpoints.find((e) => e.id === a.endpoint) ?? { id: '', name: a.name } as never} sub={<><span className="mono">{a.model}</span> over {formats[a.api] ?? a.api}</>} />
-              <span>{a.class ? <span className="condition bad"><Icon name="stop" /><span>{reason(a.class)}{a.status > 0 && ` (${a.status})`}{a.message && <span className="sub">{a.message}</span>}</span></span> : <span>Answered</span>}</span>
+              <span>{a.class ? <span className="condition bad"><Icon name="stop" /><span>{reason(a.class)}{a.status > 0 && ` (${a.status})`}{a.message && <span className="sub">{a.message}</span>}</span></span> : <span>Answered</span>}<Moved a={a} /></span>
               <span className="r num">{ms(a.duration_ms)}{a.first_token_ms > 0 && <span className="sub">first token {ms(a.first_token_ms)}</span>}</span></li>
           ))}</ol>
           <dl className="facts">

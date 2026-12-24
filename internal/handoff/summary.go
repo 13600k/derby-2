@@ -46,10 +46,12 @@ func NewSummaries() *Summaries {
 
 // Short is a conversation whose first turns are replaced by a summary.
 type Short struct {
-	Turns int           `json:"turns"`       // how many were replaced
-	Parts int           `json:"parts"`       // summaries written for it, 0 when an earlier one could be used again
-	MS    int64         `json:"duration_ms"` // spent on writing them
-	Usage dialect.Usage `json:"-"`
+	Turns int   `json:"turns"`       // how many were replaced
+	Parts int   `json:"parts"`       // summaries written for it, 0 when an earlier one could be used again
+	MS    int64 `json:"duration_ms"` // spent on writing them
+	// Tokens is what writing them took, prompts included.
+	Tokens int           `json:"tokens"`
+	Usage  dialect.Usage `json:"-"`
 
 	text  string
 	parts []part
@@ -157,6 +159,7 @@ func (s *Short) Write(ctx context.Context, ask func(context.Context, *dialect.Re
 		s.Usage.CacheRead += got.Usage.CacheRead
 		s.Usage.CacheWrite += got.Usage.CacheWrite
 		s.Usage.Output += got.Usage.Output
+		s.Tokens = s.Usage.Prompt() + s.Usage.Output
 		wrote := strings.TrimSpace(dialect.PlainText(got.Blocks))
 		if wrote == "" || got.Stop.Reason == dialect.StopRefusal {
 			return errors.New("the model wrote no summary")

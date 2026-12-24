@@ -93,7 +93,7 @@
 
 ### Task 7: Web UI
 
-- [ ] Endpoint: cache group, save every turn with its privacy note, folder use. Model: which window to advertise. Request: how the conversation moved and what it saved. Browser tests as in stage 1.
+- [x] Endpoint: cache group, save every turn with its privacy note, folder use. Model: which window to advertise. Request: how the conversation moved and what it saved. Browser tests as in stage 1.
 
 ### Task 8: Deploy and drill
 

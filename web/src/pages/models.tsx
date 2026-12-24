@@ -101,6 +101,11 @@ const stickiness: [string, string, string][] = [
   ['none', 'Not at all', 'Every request is placed afresh. Prompt caches are rarely reused.'],
 ];
 
+const windows: [string, string, string][] = [
+  ['smallest', 'The smallest', 'Every member can take what agents send. Agents shorten long conversations themselves, in time.'],
+  ['largest', 'The largest', 'When only a smaller member is available, it summarises the earlier turns first. Details can get lost, and it takes a while. Larger members always get the whole conversation.'],
+];
+
 export function ModelPage({ id }: { id: string }) {
   const { state } = useShared();
   const { busy, error, run } = useAction();
@@ -134,7 +139,7 @@ export function ModelPage({ id }: { id: string }) {
                     <span className="nudge"><button type="button" disabled={busy || i === 0} onClick={() => swap(i, i - 1)} aria-label={`Move ${e?.name} up`}><Icon name="up" /></button><button type="button" disabled={busy || i === model.members.length - 1} onClick={() => swap(i, i + 1)} aria-label={`Move ${e?.name} down`}><Icon name="down" /></button></span></td>
                   <td><Runner endpoint={e} sub={<span className="mono">{m.model}</span>} dim={s?.state !== 'ready'} /></td>
                   <td className="state"><Condition s={s} /></td>
-                  <td className="r busy">{num(s?.active ?? 0)}{m.max_concurrent > 0 && <span className="faint"> of {m.max_concurrent}</span>}</td>
+                  <td className="r busy">{num(s?.active ?? 0)}{(m.max_concurrent || m.slots) > 0 && <span className="faint"> of {m.max_concurrent || m.slots}</span>}{!!s?.waiting && <span className="sub">{num(s.waiting)} waiting</span>}</td>
                   <td className="r wide">{num(s?.conversations ?? 0)}</td>
                   <td className="r wide">{s?.first_token_ms ? ms(s.first_token_ms) : <None />}</td>
                   <td className="r wide">{s?.tokens_per_second ? num(Math.round(s.tokens_per_second)) : <None />}</td>
@@ -153,6 +158,7 @@ export function ModelPage({ id }: { id: string }) {
           <Select label="How long they stay there" value={model.stickiness} onChange={(v) => save({ stickiness: v })} options={stickiness.map(([v, t]) => [v, t])} hint={stickiness.find((p) => p[0] === model.stickiness)?.[2]} />
           <Select label="When every member is resting" value={String(model.hold_seconds)} onChange={(v) => save({ hold_seconds: Number(v) })} hint="Agents wait this long if a member will be back by then. Otherwise they get an error that says when to try again."
             options={[...new Set([0, 10, 30, 60, 120, model.hold_seconds])].sort((a, b) => a - b).map((n) => [String(n), n ? `Wait up to ${n} s` : 'Answer with an error at once'])} />
+          <Select label="Context window agents are told" value={model.window || 'smallest'} onChange={(v) => save({ window: v as Model['window'] })} options={windows.map(([v, t]) => [v, t])} hint={windows.find((p) => p[0] === (model.window || 'smallest'))?.[2]} />
         </div>
       </section>
       {model.members.length > 0 && <Told model={model} />}
@@ -185,7 +191,7 @@ function Told({ model }: { model: Model }) {
   return (
     <section>
       <div className="heading"><h2>What agents are told</h2><Button kind="quiet" onClick={() => setAll(!all)}>{all ? 'Show the main ones' : `Show all ${state.fields.length}`}</Button></div>
-      <p className="hint">Only what holds for every member is advertised. Untick a member to see what would change without it. Nothing is saved.</p>
+      <p className="hint">Only what holds for every member is advertised{model.window === 'largest' && ', except for the context window'}. Untick a member to see what would change without it. Nothing is saved.</p>
       {untested.length > 0 && <p className="ask"><span>{busy ? 'Testing. Small servers can take a minute.' : `Not known yet whether ${untested.map(name).join(', ')} can call tools or reason.`}</span>
         <Button busy={busy} onClick={() => run(() => Promise.all(untested.map((m) => call<{ works: boolean; problem?: string }>('POST', `/members/${m.id}/test`))).then((l) => { const bad = l.find((r) => !r.works); if (bad) throw new Error(bad.problem); }))}>{untested.length === 1 ? 'Test it' : 'Test them'}</Button></p>}
       <Problem>{error}</Problem>
@@ -296,7 +302,7 @@ function MemberSettings({ model, member, onClose }: { model: Model; member: Memb
 
         <Check label="Use this member" checked={m.enabled} onChange={(v) => set({ enabled: v })} hint="Untick it to stop sending requests here. Running replies finish." />
         <div className="grid">
-          <NumberInput label="Requests at the same time" value={m.max_concurrent} onChange={(v) => set({ max_concurrent: v })} placeholder="No limit" hint="More than this go to other members." />
+          <NumberInput label="Requests at the same time" value={m.max_concurrent} onChange={(v) => set({ max_concurrent: v })} placeholder={m.slots ? `${m.slots}, what the server has room for` : 'No limit'} hint="More than this go to other members, or wait. Main agents go before their subagents, and conversations take turns." />
           <Select label="API to use" value={m.format} onChange={(v) => set({ format: v as Member['format'] })} hint="Automatic avoids translating when the member speaks the agent’s API." options={[['', 'Automatic'], ...(e?.formats ?? []).map((f): [string, string] => [f, formats[f] ?? f])]} />
         </div>
         <h3>Waiting times</h3>

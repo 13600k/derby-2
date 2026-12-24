@@ -30,6 +30,7 @@ export function SettingsPage() {
           <NumberInput label="Days to keep the request log" value={v.log_days} onChange={(log_days) => set({ log_days })} hint="Prompts are not in it, unless you turn that on for a key." />
           <Check label="Keep replies for the Responses API" checked={v.store_replies} onChange={(store_replies) => set({ store_replies })} hint="Agents that continue a reply by its ID need this. Kept encrypted." />
           {v.store_replies && <NumberInput label="Days to keep replies" value={v.reply_days} onChange={(reply_days) => set({ reply_days })} />}
+          <NumberInput label="Space for saved caches, in GB" value={v.cache_gb} onChange={(cache_gb) => set({ cache_gb })} placeholder="10" hint="For each cache group of llama.cpp servers. The oldest are overwritten first. After a restart of the router, older files can take the same space once more." />
         </section>
         <section><h2>Outside services</h2>
           <Check label="Download model facts from models.dev once a day" checked={v.fetch_directory} onChange={(fetch_directory) => set({ fetch_directory })} hint="Fills in context sizes, features and prices. Nothing about you or your models is sent." />

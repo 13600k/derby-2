@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { call, enc, useAction, type Detected, type Endpoint, type Format, type State } from '../api';
-import { count, formats, num } from '../format';
+import { count, formats, num, size } from '../format';
 import { worst } from './overview';
 import { NewModel, Offers, newMember } from './models';
 import { A, Button, Check, Condition, Confirm, Dialog, Empty, Input, Page, Problem, Runner, Select, go, useShared } from '../ui';
@@ -105,6 +105,7 @@ export function EndpointPage({ id }: { id: string }) {
         <div><dt>Type</dt><dd>{state.kinds.find((k) => k.id === e.kind)?.name ?? e.kind}</dd></div>
         <div><dt>Speaks</dt><dd>{e.formats.map((f) => formats[f]).join(', ')}</dd></div>
         <div><dt>Key</dt><dd>{e.secret_hint ? <span className="mono">{e.secret_hint}</span> : 'none'}</dd></div>
+        {e.cache_group && <div><dt>Shared cache</dt><dd><Shared e={e} /></dd></div>}
         <div><dt>Tested live</dt><dd>{answered(state, e) ? 'Yes' : 'Not yet. Open one of its members and test it.'}</dd></div>
       </dl>
       <section>
@@ -123,6 +124,22 @@ export function EndpointPage({ id }: { id: string }) {
       {dialog === 'delete' && <Confirm title={`Delete ${e.name}?`} action="Delete endpoint" busy={busy} error={error} onClose={() => setDialog('')} onConfirm={async () => { if (await run(() => call('DELETE', `/endpoints/${id}`))) go('/endpoints'); }}>
         <p>{members.length ? `It is removed from ${members.map((x) => x.m.id).join(', ')}, and its key is erased.` : 'Its key is erased.'}</p></Confirm>}
     </Page>
+  );
+}
+
+const sharing = ['llamacpp', 'vllm', 'sglang'];
+
+/** Which servers a conversation can move to with its cache, and what is saved. */
+function Shared({ e }: { e: Endpoint }) {
+  const { state } = useShared();
+  const others = state.endpoints.filter((x) => x.id !== e.id && x.cache_group === e.cache_group && x.kind === e.kind);
+  const use = state.cache[e.cache_group];
+  if (!others.length) return <>{e.cache_group}<span className="sub">No other server is in this group yet, so nothing can move.</span></>;
+  return (
+    <>{e.cache_group}, with {others.map((x) => x.name).join(', ')}
+      {use && use.kinds > 1 && <span className="sub">Its servers differ in model file, quantization or version. Caches only move between equal ones.</span>}
+      {use && use.files > 0 && <span className="sub">{count(use.files, 'saved conversation')}, {size(use.bytes)} of {num(state.settings.cache_gb || 10)} GB</span>}
+      {e.save_every_turn && <span className="sub">Saved after every turn</span>}</>
   );
 }
 
@@ -161,7 +178,7 @@ function EditEndpoint({ e, onClose, onDelete, onSaved }: { e: Endpoint; onClose:
       if (i < 1) return setError(`“${line}” is not a header. Write it as Name: value.`);
       h[line.slice(0, i).trim()] = line.slice(i + 1).trim();
     }
-    if (await run(() => call('PUT', `/endpoints/${e.id}`, { ...v, headers: h, secret: secret ? secret : v.auth === 'none' && e.auth !== 'none' ? '' : undefined }))) onSaved();
+    if (await run(() => call('PUT', `/endpoints/${e.id}`, { ...v, cache_group: sharing.includes(v.kind) ? v.cache_group.trim() : '', save_every_turn: v.kind === 'llamacpp' && v.save_every_turn, headers: h, secret: secret ? secret : v.auth === 'none' && e.auth !== 'none' ? '' : undefined }))) onSaved();
   };
   return (
     <Dialog title={`Edit ${e.name}`} onClose={onClose}>
@@ -169,6 +186,12 @@ function EditEndpoint({ e, onClose, onDelete, onSaved }: { e: Endpoint; onClose:
         <Input label="Name" value={v.name} onChange={(name) => set({ name })} required />
         <Input label="Key" type="password" value={secret} onChange={setSecret} autoComplete="off" placeholder={e.secret_hint ? `Keep ${e.secret_hint}` : 'None'} hint="Leave it empty to keep the current one." />
         <Check label="Use this endpoint" checked={v.enabled} onChange={(enabled) => set({ enabled })} hint="Untick it to stop sending requests here." />
+        {sharing.includes(v.kind) && <details open={!!e.cache_group}><summary>Shared cache</summary>
+          <Input label="Cache group" value={v.cache_group} onChange={(cache_group) => set({ cache_group, save_every_turn: v.save_every_turn && !!cache_group.trim() })} placeholder="None" hint={v.kind === 'llamacpp'
+            ? <>Give the same name to servers that run the same model file and share the folder of <span className="mono">--slot-save-path</span>. Conversations then move between them without being read again. The files in it contain what was said.</>
+            : 'Give the same name to servers that run the same model and use one cache store, such as LMCache. The router then prefers them for each other’s conversations.'} />
+          {v.kind === 'llamacpp' && !!v.cache_group.trim() && <Check label="Save every conversation after each turn" checked={v.save_every_turn} onChange={(save_every_turn) => set({ save_every_turn })} hint="Conversations then survive a crash of this server. Everyone who can read the folder can read them. Long ones take hundreds of megabytes each." />}
+        </details>}
         <details><summary>Address and APIs</summary>
           <Input label="Address" value={v.base_url} onChange={(base_url) => set({ base_url })} required hint="Up to and including the version, such as /v1. If the server changes, enter its key again." />
           <Select label="Type" value={v.kind} onChange={(kind) => set({ kind })} options={state.kinds.map((k) => [k.id, k.name])} />

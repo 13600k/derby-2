@@ -5,6 +5,7 @@ const short = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFract
 export const num = (n: number) => plain.format(n);
 export const compact = (n: number) => (Math.abs(n) < 10_000 ? plain.format(Math.round(n)) : short.format(n));
 export const percent = (n: number) => `${Math.round(n * 100)}%`;
+export const size = (n: number) => (n < 1e9 ? `${num(Math.round(n / 1e6))} MB` : `${(n / 1e9).toFixed(1)} GB`);
 export const money = (n: number) => (n === 0 ? '$0' : n < 0.01 ? `$${n.toPrecision(2)}` : `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 export const ms = (n: number) => (n <= 0 ? '' : n < 1000 ? `${Math.round(n)} ms` : n < 60_000 ? `${(n / 1000).toFixed(1)} s` : `${Math.floor(n / 60_000)} min ${Math.round((n % 60_000) / 1000)} s`);
 export const count = (n: number, one: string, many = one + 's') => `${num(n)} ${n === 1 ? one : many}`;

@@ -91,6 +91,9 @@ func (p *pool) take(conversation string, own *copied, tokens int, most int64) *c
 type Use struct {
 	Files int   `json:"files"`
 	Bytes int64 `json:"bytes"`
+	// Kinds is how many different kinds of server were met in the group. Only
+	// servers of the same kind can read each other's files.
+	Kinds int `json:"kinds"`
 }
 
 // Uses returns the use of every cache group.
@@ -106,6 +109,7 @@ func (c *Cache) Uses(cfg *store.Config) map[string]Use {
 		}
 		seen[poolName(e, s.print)] = true
 		u := out[e.CacheGroup]
+		u.Kinds++
 		if p := c.pools[poolName(e, s.print)]; p != nil {
 			for _, f := range p.files {
 				u.Files++

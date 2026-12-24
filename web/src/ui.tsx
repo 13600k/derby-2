@@ -76,6 +76,7 @@ const shapes = {
   close: <path d="m4 4 8 8m0-8-8 8" />,
   menu: <path d="M2.500 4.500h11M2.500 8h11m-11 3.500h11" />,
   limit: <path d="M3.500 3v10M13 8H6.500m2.500-2.500L6.500 8 9 10.500" />,
+  fold: <path d="M3 8h10M8 1.500v4M6 4l2 2 2-2M8 14.500v-4M6 12l2-2 2 2" />,
   shield: <path d="M8 2.300 13 4v4c0 3-2.200 4.800-5 5.700C5.200 12.800 3 11 3 8V4z" />,
 };
 export const Icon = ({ name, label }: { name: keyof typeof shapes; label?: string }) => (

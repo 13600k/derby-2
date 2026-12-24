@@ -7,16 +7,16 @@ export type Facts = Record<string, Fact>;
 
 export type Endpoint = {
   id: string; name: string; kind: string; base_url: string; formats: Format[]; auth: string;
-  secret_hint: string; headers: Record<string, string>; enabled: boolean; tested: boolean;
+  secret_hint: string; headers: Record<string, string>; enabled: boolean; tested: boolean; cache_group: string; save_every_turn: boolean;
 };
 export type Timers = { connect: number; first_token: number; thinking: number; gap: number };
 export type Member = {
-  id: string; endpoint_id: string; model: string; enabled: boolean; max_concurrent: number; format: Format | '';
+  id: string; endpoint_id: string; model: string; enabled: boolean; max_concurrent: number; slots: number; format: Format | '';
   timers: Timers; rejects: string[]; catalog: Facts; reported: Facts; tested: Facts; override: Facts;
 };
 export type Model = {
   id: string; aliases: string[]; name: string; description: string; placement: string; stickiness: string;
-  hold_seconds: number; members: Member[]; created: string;
+  hold_seconds: number; window: '' | 'smallest' | 'largest'; members: Member[]; created: string;
 };
 export type Limits = {
   models: string[]; requests_per_minute: number; spend_per_day: number; tokens_per_day: number;
@@ -29,11 +29,11 @@ export type Key = {
 };
 export type Settings = {
   public_url: string; allowed_hosts: string[]; store_replies: boolean; reply_days: number; log_days: number;
-  fetch_directory: boolean; otlp_endpoint: string; metrics_public: boolean;
+  fetch_directory: boolean; otlp_endpoint: string; metrics_public: boolean; cache_gb: number;
 };
 export type Status = {
   state: 'ready' | 'resting' | 'testing' | 'off'; class: string; message: string; since: string | null;
-  until: string | null; reset_at: string | null; active: number; conversations: number; first_token_ms: number;
+  until: string | null; reset_at: string | null; active: number; waiting: number; conversations: number; first_token_ms: number;
   tokens_per_second: number; cache_hit_rate: number; success_rate: number; measured: boolean; learned: string[];
 };
 export type Field = {
@@ -46,10 +46,13 @@ export type View = {
 export type State = {
   version: string; started: string; now: string; endpoints: Endpoint[]; models: Model[]; keys: Key[]; settings: Settings;
   status: Record<string, Status>; merged: Record<string, View>; fields: Field[]; kinds: Kind[]; timers: Timers; lost_records: number;
+  cache: Record<string, { files: number; bytes: number; kinds: number }>;
 };
 export type Attempt = {
   member: string; endpoint: string; name: string; model: string; api: string; start: string; first_token_ms: number;
-  duration_ms: number; status: number; class: string; message: string;
+  duration_ms: number; status: number; class: string; message: string; resumed?: boolean;
+  cache?: { how: 'moved' | 'restored' | 'shared' | 'failed'; tokens: number; ms: number };
+  shortened?: { turns: number; parts: number; duration_ms: number; tokens: number };
 };
 export type Request = {
   id: string; at: string; key_id: string; model: string; api: string; session: string; agent: string; parent: string;

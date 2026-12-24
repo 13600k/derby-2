@@ -85,7 +85,7 @@ func (e *Engine) shorten(ctx context.Context, j *Job, c *candidate, w *writer) (
 			return nil, true
 		}
 		w.res.Cost += cost(c.caps, s.Usage)
-		w.res.Extra += s.Usage.Prompt() + s.Usage.Output
+		w.res.Extra += s.Tokens
 		if err != nil {
 			var bad *dialect.APIError
 			if !errors.As(err, &bad) {

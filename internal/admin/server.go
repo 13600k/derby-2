@@ -295,7 +295,7 @@ func (s *Server) state(_ http.ResponseWriter, _ *http.Request) (any, error) {
 			"spend_today": spend, "tokens_today": tokens, "running": running[k.ID]})
 	}
 	return obj{"version": s.Version, "started": s.Started, "now": time.Now().UTC(), "endpoints": cfg.Endpoints, "models": cfg.Models, "keys": keys, "settings": cfg.Settings,
-		"status": states, "merged": merged, "fields": caps.Fields, "kinds": upstream.Kinds, "timers": store.DefaultTimers, "lost_records": s.Agents.Recorder.Dropped()}, nil
+		"status": states, "merged": merged, "fields": caps.Fields, "kinds": upstream.Kinds, "timers": store.DefaultTimers, "lost_records": s.Agents.Recorder.Dropped(), "cache": s.Agents.Engine.Cache.Uses(cfg)}, nil
 }
 
 func view(e caps.Entry) obj {
