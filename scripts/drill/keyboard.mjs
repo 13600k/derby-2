@@ -1,0 +1,19 @@
+// Sign in, make a key, and change a routing setting without a mouse. Then walk every page with Tab.
+import { createRequire } from 'node:module'; 
+import { admin as base, secret } from './env.mjs';
+const { chromium } = createRequire(new URL('../../web/', import.meta.url))('@playwright/test');
+const b = await chromium.launch({ channel: 'chrome' }), p = await (await b.newContext({ viewport: { width: 1440, height: 900 } })).newPage(), k = p.keyboard; p.setDefaultTimeout(8000);
+const here = () => p.evaluate(() => { const e = document.activeElement; if (!e || e === document.body) return null; const s = getComputedStyle(e), r = e.getBoundingClientRect(); return { tag: e.tagName, name: (e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.innerText || e.getAttribute('placeholder') || '').trim().split('\n')[0].slice(0, 40), ring: s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0 || s.boxShadow !== 'none', seen: r.width > 0 && r.height > 0 }; });
+const to = async (re) => { for (let i = 0; i < 80; i++) { const h = await here(); if (h && re.test(h.name)) return h; await k.press('Tab'); } throw new Error('Tab never reached ' + re); };
+let failed = 0; const ok = (n, c, d = '') => { if (!c) failed = 1; console.log(c ? 'pass' : 'FAIL', n, d); };
+await p.goto(base); await to(/^Password/); await k.type(secret('pass')); await k.press('Enter'); await p.locator('main#main h1').waitFor(); ok('sign in', true);
+await to(/^API keys/); await k.press('Enter'); await p.getByRole('heading', { name: 'API keys', level: 1 }).waitFor(); await to(/^(Create|Add|New).*key/i); await k.press('Enter'); await p.locator('dialog[open]').waitFor(); await to(/^Name/); await k.type('keyboard only'); await k.press('Enter'); await p.locator('.secret code').waitFor(); ok('make an API key', true);
+await k.press('Escape'); await p.locator('dialog[open]').waitFor({ state: 'detached' }).catch(() => {}); ok('Escape closes the dialog and focus stays on the page', (await p.locator('dialog[open]').count()) === 0 && !!(await here()), JSON.stringify(await here()));
+await to(/^Models/); await k.press('Enter'); await to(/^local/); await k.press('Enter'); await p.getByRole('heading', { name: 'local', level: 1 }).waitFor(); await to(/^How long they stay/); await p.waitForTimeout(1200); await k.type('Until'); await p.waitForTimeout(700); // arrows open a menu on a Mac
+ const sel = p.getByLabel('How long they stay there'), v = await sel.inputValue(); await p.reload(); await p.getByRole('heading', { name: 'local', level: 1 }).waitFor(); ok('change a routing setting and it is kept', (await sel.inputValue()) === v && v !== 'cache', v); await sel.focus(); await p.waitForTimeout(1200); await k.type('While'); await p.waitForTimeout(700); ok('and put it back', (await sel.inputValue()) === 'cache');
+for (const path of ['/', '/models', '/models/local', '/endpoints', '/traffic', '/guards', '/keys', '/settings']) {
+  await p.goto(base + path); await p.locator('main#main h1').waitFor(); await p.waitForTimeout(300);
+  const want = await p.evaluate(() => [...document.querySelectorAll('a[href],button,input,select,textarea,summary')].filter((e) => !e.disabled && e.tabIndex >= 0 && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').length);
+  const got = new Set(), bad = []; let n = 0; for (; n < want + 30; n++) { await k.press('Tab'); const id = await p.evaluate(() => { const e = document.activeElement; if (!e || e === document.body) return ''; return (e.dataset.walk ??= String(Math.random())); }); if (!id || got.has(id)) break; got.add(id); const h = await here(); if (!h.ring || !h.name) bad.push(h); }
+  ok(`${path}: Tab reaches ${got.size} of ${want} controls, each with a name and a visible ring`, got.size >= want && !bad.length, bad.length ? JSON.stringify(bad.slice(0, 4)) : ''); }
+await b.close(); process.exit(failed);

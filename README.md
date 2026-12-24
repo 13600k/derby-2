@@ -1,0 +1,79 @@
+# derby-2
+
+One address that your agents can always call. Behind it, the same model from
+several endpoints forms one **logical model**, and each endpoint in it is a
+**member**. When a member hits a rate limit, runs out of credit or crashes, the
+next one answers and the agent carries on.
+
+It doesn't pick a model for a task. You decide which endpoints serve the same
+model, and it keeps that model available.
+
+![A logical model with its members, routing and capabilities](docs/images/model.png)
+
+## Start
+
+You need Docker with Compose.
+
+    docker compose -f deploy/compose.yml up -d --build
+    docker logs derby2-router 2>&1 | grep code
+
+Open http://localhost:8421, enter the code from the log and choose a password.
+Then add an endpoint, make a model from it, and create an API key. The key's
+page has ready-made settings for Claude Code, Codex and the SDKs.
+
+To build here and run on another machine over SSH:
+
+    deploy/deploy.sh myserver 100.64.0.1    # its SSH name, and the address to listen on
+
+The router doesn't encrypt its connections itself. Keep both ports on a private
+network such as Tailscale, or put a proxy with HTTPS in front.
+
+## What agents call
+
+| Address | For |
+|---|---|
+| `:8420/v1/responses` | OpenAI Responses, Codex |
+| `:8420/v1/messages` | Anthropic Messages, Claude Code |
+| `:8420/v1/chat/completions` | Older OpenAI-style frameworks |
+| `:8420/v1/models` | What each model can do, and which member sets each limit |
+| `:8420/llms.txt` | The same in plain text, for agents to read |
+
+An agent can use any of the three APIs with any member. The router translates
+when the member speaks another format, and passes the request on unchanged when
+it doesn't have to.
+
+Members can be OpenAI, Anthropic, Gemini, OpenRouter, xAI, DeepSeek, Mistral,
+Groq, Together, Fireworks, Cerebras, your own vLLM, SGLang, llama.cpp, Ollama or
+LM Studio server, or anything else that is OpenAI-compatible.
+
+## Good to know
+
+- **One key can serve any number of agents.** Revoking it stops them all at once.
+- **Agents are told only what every member can do.** The smallest context window
+  counts. Override any value on the model's page.
+- **Prompts are not logged** unless you turn that on for a key. The exception is
+  replies an agent asks the Responses API to store: the router keeps those
+  encrypted for 7 days. You can turn that off in the settings.
+- **A reply that breaks off midway ends in an error.** The agent has to send that
+  turn again, and it then goes to a healthy member.
+- **A restart signs you out** of the web UI. Agents' running replies get up to 10
+  minutes to finish first.
+
+## Look after it
+
+| To | Run |
+|---|---|
+| Forget the admin password | `docker exec derby2-router /derby2 reset-admin`. It prints a new setup code. Restart the container to sign out everyone too |
+| Save the settings, without credentials | `docker exec derby2-router /derby2 export > derby2.json` |
+| Back up everything | Copy the volumes `derby2_data` and `derby2_keys`. The second holds the master key, so keep it apart from the first |
+
+## Work on it
+
+Go 1.27 and Node 24.
+
+    make build    # bin/derby2, with the web UI in it
+    make test     # needs `make ui` once
+
+- [Design](docs/superpowers/specs/2026-12-23-derby-2-design.md)
+- [Stage 1 report](docs/stage-1-report.md): what was tested, and what was not
+- [Drills](scripts/drill/README.md) against a deployed router

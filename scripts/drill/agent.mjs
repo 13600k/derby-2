@@ -9,7 +9,7 @@ const home = `${dir}/home-${which}`, work = `${dir}/work-${which}`;
 mkdirSync(home + '/.codex', { recursive: true }); mkdirSync(work, { recursive: true });
 writeFileSync(work + '/note.txt', 'The locker number is 7319.\n');
 writeFileSync(home + '/.codex/config.toml', `model = "${model}"\nmodel_provider = "derby2"\n\n[model_providers.derby2]\nname = "derby-2"\nbase_url = "${agents}/v1"\nenv_key = "DERBY2_KEY"\nwire_api = "responses"\nmodel_catalog_url = "${agents}/v1/models"\n`);
-const ask = 'Read the file note.txt in this folder and tell me the locker number in it.';
+const ask = `Read the file ${work}/note.txt and tell me the locker number in it.`;
 const env = { PATH: process.env.PATH, HOME: home, TERM: 'dumb', LANG: 'en_US.UTF-8' };
 const [cmd, args, more] = which === 'claude'
   ? ['claude', ['-p', ask, '--allowedTools', 'Read', '--output-format', 'json', ...extra], { CLAUDE_CONFIG_DIR: home + '/.claude', ANTHROPIC_BASE_URL: agents, ANTHROPIC_AUTH_TOKEN: keys.shared, ANTHROPIC_MODEL: model, ANTHROPIC_DEFAULT_HAIKU_MODEL: model, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }]
