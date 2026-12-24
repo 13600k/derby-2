@@ -53,4 +53,5 @@ await part('long', async () => {
     console.log(`note: a name in the middle of a long message was ${/okafor/i.test(n.text) ? 'kept' : 'lost'} by the model's summary  [${n.text.slice(0, 80)}]`);
   } finally { await up('derby2-llama-a'); await rested(); }
 });
+await group('');
 done();

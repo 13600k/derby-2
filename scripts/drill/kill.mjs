@@ -1,10 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { agents, api, attempt, check, done, keys, sleep, ssh } from './lib.mjs';
+import { agents, api, attempt, check, done, group, keys, sleep, ssh } from './lib.mjs';
 const ant = new Anthropic({ baseURL: agents, apiKey: keys.shared, maxRetries: 0 }); // no help from the SDK
 const box = { 'llama A': 'derby2-llama-a', 'llama B': 'derby2-llama-b' }, st = (await api('GET', '/state')).body, names = Object.fromEntries(st.models.flatMap((m) => m.members).map((m) => [m.id, st.endpoints.find((e) => e.id === m.endpoint_id).name]));
 const by = (r) => { const h = r.headers.get('x-derby2-member') ?? ''; return names[h] ?? /llama [ABC]/.exec(h)?.[0] ?? h; };
 const up = (n) => ssh(`docker start ${n} >/dev/null; for i in $(seq 60); do ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ${n}); curl -sf -m 1 http://$ip:8080/health >/dev/null && { echo healthy; break; }; sleep 0.3; done`);
 const say = (m) => m.content.map((c) => c.text ?? '').join('').trim();
+await group(''); // in a cache group the other server would finish the reply
 try {
   await attempt('between turns', async () => {
     const messages = [{ role: 'user', content: 'Remember: the code word is heron. Reply OK. /no_think' }];

@@ -2,6 +2,8 @@
 # a and b are the same and share a folder for their KV caches; c has a smaller
 # quantization and context.
 #   docker compose -f deploy/compose.yml -f deploy/compose.testrig.yml up -d
+# --cache-ram has to stay well below mem_limit: llama.cpp keeps up to 8 GB of old
+# prompts by default, and Docker then kills it.
 # Models are read from DERBY2_MODELS (Qwen3 0.6B as Q8_0 and Q4_K_M).
 
 x-llama: &llama
@@ -19,7 +21,7 @@ services:
   llama-a:
     <<: *llama
     container_name: derby2-llama-a
-    command: &same -m /models/Qwen3-0.6B-Q8_0.gguf -c 32768 -np 1 -fa on -ctk q8_0 -ctv q8_0 -t 5 --jinja --host 0.0.0.0 --port 8080 --alias qwen3-0.6b --slot-save-path /cache
+    command: &same -m /models/Qwen3-0.6B-Q8_0.gguf -c 32768 -np 1 -fa on -ctk q8_0 -ctv q8_0 -t 5 --jinja --host 0.0.0.0 --port 8080 --alias qwen3-0.6b --cache-ram 1024 --slot-save-path /cache
   llama-b:
     <<: *llama
     container_name: derby2-llama-b
@@ -27,7 +29,7 @@ services:
   llama-c:
     <<: *llama
     container_name: derby2-llama-c
-    command: -m /models/Qwen3-0.6B-Q4_K_M.gguf -c 8192 -np 1 -fa on -t 5 --jinja --host 0.0.0.0 --port 8080 --alias qwen3-0.6b-q4
+    command: -m /models/Qwen3-0.6B-Q4_K_M.gguf -c 8192 -np 1 -fa on -t 5 --jinja --host 0.0.0.0 --port 8080 --alias qwen3-0.6b-q4 --cache-ram 1024
 
 volumes:
   cache:
