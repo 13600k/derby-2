@@ -39,7 +39,7 @@ func (e *Engine) Count(ctx context.Context, j *Job) int {
 		break
 	}
 	per := e.State.charsPerToken(3.5, all...) // on the safe side, so agents compact early rather than late
-	return int(float64(chars(j.Request))/per) + 1
+	return int(float64(dialect.Size(j.Request))/per) + 1
 }
 
 // charsPerToken is the lowest ratio seen at these members, and at most usual.

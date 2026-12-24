@@ -68,8 +68,15 @@
 
 **Files:** create `internal/handoff/summary.go`, `summary_test.go`; modify `store/config.go` (`LogicalModel.Window`: `smallest`, the default, or `largest`), `caps/merge.go`, `route/engine.go`.
 
-- [ ] Tests: older turns are summarised in pieces that each fit; a tool call stays with its result; the latest turns stay word for word; the next turn reuses the summary; a larger member that returns gets the full original; with `smallest` the agent still gets its API's own "too long" error; a summary that fails gives that error too.
-- [ ] Implement, test, commit.
+- [x] Tests: older turns are summarised in pieces that each fit; a tool call stays with its result; the latest turns stay word for word; the next turn reuses the summary; a larger member that returns gets the full original; with `smallest` the agent still gets its API's own "too long" error; a summary that fails gives that error too.
+- [x] Implement, test, commit.
+
+**Settled while building**
+- Only `largest` shortens anything. With `smallest`, agents were told the smaller size and compact in time themselves.
+- A conversation that is too long even for the largest member goes back to the agent as "too long". Otherwise it would stay on small members forever.
+- The router first waits for a larger member, up to the model's hold time. A short wait loses nothing, a summary does.
+- The member that will answer writes the summary. Up to 16 calls per request; each finished part is kept, so a repeated request goes on from there.
+- Summaries hold what was said, so they stay in memory: never in the log or the database, gone after a restart or 24 hours.
 
 ### Task 6: Continuing a cut-off reply
 

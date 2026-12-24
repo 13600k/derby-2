@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -29,6 +30,8 @@ type Engine struct {
 	Fetcher *upstream.Fetcher
 	Sealer  *dialect.Sealer
 	Cache   *handoff.Cache
+
+	Summaries *handoff.Summaries
 	// KeepAlive is how long an agent may hear nothing before it gets a sign of
 	// life.
 	KeepAlive time.Duration
@@ -41,7 +44,7 @@ type Engine struct {
 }
 
 func NewEngine(c *upstream.Client, f *upstream.Fetcher, s *dialect.Sealer) *Engine {
-	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), KeepAlive: 15 * time.Second, Queue: 10 * time.Minute, refused: newTokens(), sigs: map[string]string{}}
+	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), Summaries: handoff.NewSummaries(), KeepAlive: 15 * time.Second, Queue: 10 * time.Minute, refused: newTokens(), sigs: map[string]string{}}
 }
 
 // Info describes a reply as it begins.
@@ -49,6 +52,8 @@ type Info struct {
 	Member   string // the endpoint's name; empty if a keep-alive had to go out first
 	Attempts int
 	Dropped  []string
+	// Shortened is how many turns were replaced by a summary.
+	Shortened int
 }
 
 // Sink receives a streamed reply.
@@ -91,6 +96,7 @@ type Attempt struct {
 	Class    dialect.Class  `json:"class"` // empty when it worked
 	Message  string         `json:"message"`
 	Cache    *handoff.Move  `json:"cache,omitempty"` // how its KV cache came along
+	Short    *handoff.Short `json:"shortened,omitempty"`
 }
 
 type Result struct {
@@ -104,6 +110,8 @@ type Result struct {
 	// Raw means Err.Raw is written in the agent's own format.
 	Raw  bool
 	Cost float64 // of every attempt
+	// Extra is the number of tokens spent on summaries.
+	Extra int
 	// Estimated means a reply ended early and its tokens were counted from the
 	// text, because members send their own count last.
 	Estimated bool
@@ -125,7 +133,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 	began := time.Now()
 	res := &Result{}
 	w := &writer{j: j, res: res, last: began}
-	j.chars = chars(j.Request)
+	j.chars = dialect.Size(j.Request)
 	eachHint(j.Request, func(h *dialect.CacheHint) { j.hour = j.hour || h.TTL == "1h" })
 
 	all, lacking := candidates(j)
@@ -137,22 +145,37 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 	defer e.State.leave(j)
 	skip := map[string]bool{}
 	var last, refusal *dialect.APIError // refusal: a complaint about the request itself
+	top := j.advertised()
+	whole := top > 0 // rather wait a moment than shorten the conversation
 	for tries := 0; tries < maxAttempts; {
-		c := e.State.pick(j, all, skip)
+		not := skip
+		if whole {
+			not = maps.Clone(skip)
+			for _, c := range all {
+				if e.tight(j, c, top) {
+					not[c.m.ID] = true
+				}
+			}
+		}
+		c := e.State.pick(j, all, not)
 		if c == nil {
-			at, full, ok := e.State.next(all, skip)
+			at, full, ok := e.State.next(all, not)
 			until := hold
-			if full && j.Model.HoldSeconds > 0 {
+			if full && j.Model.HoldSeconds > 0 && len(not) == len(skip) {
 				until = later(hold, began.Add(e.Queue))
 			}
 			if !ok || at.After(until) || !time.Now().Before(until) {
+				if len(not) > len(skip) {
+					whole = false
+					continue
+				}
 				if res.Err = refusal; refusal == nil {
 					res.Err = e.State.exhausted(j, all, last)
 				}
 				break
 			}
 			from := time.Now()
-			changed := e.State.join(j, all, skip)
+			changed := e.State.join(j, all, not)
 			alive := e.hold(ctx, w, at, changed)
 			res.Waited += time.Since(from)
 			if !alive {
@@ -162,7 +185,14 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 			continue
 		}
 		tries++
-		err, gone := e.try(ctx, j, c, w, began)
+		var err *dialect.APIError
+		gone := false
+		if c.short = nil; e.tight(j, c, top) {
+			err, gone = e.shorten(ctx, j, c, w)
+		}
+		if err == nil && !gone {
+			err, gone = e.try(ctx, j, c, w, began)
+		}
 		e.State.release(c)
 		if gone {
 			res.Gone = true
@@ -176,25 +206,36 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 			res.Err = err
 			break
 		}
-		rested := false
+		again := false
 		switch {
+		case err.Code == noRoom:
+			refusal = err
 		case err.Class == dialect.TooLong:
-			window, _ := c.caps.Int("context_window")
-			for _, o := range all { // only a larger member can help
-				if n, ok := o.caps.Int("context_window"); o == c || ok && n <= window {
+			window, known := c.caps.Int("context_window")
+			if top > 0 && known && !c.smaller(top) {
+				res.Err = err // it is as long as the agent was told it may be, so the agent has to act
+				break
+			}
+			for _, o := range all { // only a larger member can help, or a shorter conversation
+				switch n, ok := o.caps.Int("context_window"); {
+				case o != c && (!ok || n > window):
+				case o.smaller(top) && o.cuts < maxCuts:
+					o.tight = true
+				default:
 					skip[o.m.ID] = true
 				}
 			}
-			refusal = err
+			c.cuts++
+			refusal, whole, again = err, top > 0, !skip[c.m.ID]
 		case err.Class.FailOver():
 			e.State.mu.Lock()
-			rested = e.State.resting(c.e, c.m) != nil
+			again = e.State.resting(c.e, c.m) != nil // once its rest is over
 			e.State.mu.Unlock()
 		case err.Code == unsupported:
 			if refusal == nil {
 				refusal = err
 			}
-		case c.format == j.Format:
+		case c.format == j.Format && c.short == nil:
 			res.Err = err // the request is at fault, and the agent's own words were sent
 		default:
 			// The translation may be at fault. Only a member that gets the
@@ -211,7 +252,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 		if res.Err != nil {
 			break
 		}
-		if !rested {
+		if !again {
 			skip[c.m.ID] = true
 		}
 	}
@@ -298,6 +339,10 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			return bad, false
 		}
 		w.info = Info{Member: c.name(), Attempts: len(w.res.Attempts) + 1, Dropped: p.dropped}
+		size := j.chars
+		if c.short != nil {
+			w.info.Shortened, size = c.short.Turns, dialect.Size(c.short.Apply(j.Request))
+		}
 		seat, left := e.sit(ctx, j, c, w)
 		if left {
 			return nil, true
@@ -322,7 +367,7 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 		default:
 			seat.Done(handoff.Refused, 0)
 		}
-		a := Attempt{Member: c.m.ID, Endpoint: c.e.ID, Name: c.name(), Model: c.m.Model, Format: c.format, Start: start.UTC(), FirstMS: x.first.Milliseconds(), MS: time.Since(start).Milliseconds(), Status: 200}
+		a := Attempt{Member: c.m.ID, Endpoint: c.e.ID, Name: c.name(), Model: c.m.Model, Format: c.format, Start: start.UTC(), FirstMS: x.first.Milliseconds(), MS: time.Since(start).Milliseconds(), Status: 200, Short: c.short}
 		switch {
 		case gone:
 			a.Class, a.Status = "agent_left", 499
@@ -331,7 +376,7 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 		}
 		if seat != nil {
 			a.Cache = seat.Move
-		} else if was := e.State.lived(j); fail == nil && !gone && c.e.CacheGroup != "" && was != "" && was != c.m.ID && j.group(was) == c.e.CacheGroup && x.col.Usage.CacheRead > 0 {
+		} else if was := e.State.lived(j); fail == nil && c.short == nil && !gone && c.e.CacheGroup != "" && was != "" && was != c.m.ID && j.group(was) == c.e.CacheGroup && x.col.Usage.CacheRead > 0 {
 			a.Cache = &handoff.Move{How: "shared", Tokens: x.col.Usage.CacheRead}
 		}
 		w.res.Attempts = append(w.res.Attempts, a)
@@ -344,7 +389,7 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			w.res.Cost += cost(c.caps, w.res.Reply.Usage)
 			w.res.Estimated = false
 			w.res.First = start.Sub(began) + x.first
-			e.State.Succeed(c.e, c.m, Outcome{Started: clock, First: x.first, Total: time.Since(start), Usage: w.res.Reply.Usage, Chars: j.chars})
+			e.State.Succeed(c.e, c.m, Outcome{Started: clock, First: x.first, Total: time.Since(start), Usage: w.res.Reply.Usage, Chars: size})
 			return nil, false
 		}
 		x.partial()
@@ -393,8 +438,12 @@ func (e *Engine) sit(ctx context.Context, j *Job, c *candidate, w *writer) (seat
 		}
 		return from
 	}
+	talk := j.conversation()
+	if c.short != nil { // it has a cache of its own
+		talk += " shortened"
+	}
 	done := make(chan *handoff.Seat, 1)
-	go func() { done <- e.Cache.Sit(ctx, c.e, j.conversation(), other) }()
+	go func() { done <- e.Cache.Sit(ctx, c.e, talk, other) }()
 	alive := time.NewTicker(max(e.KeepAlive/3, time.Millisecond))
 	defer alive.Stop()
 	for {
@@ -457,7 +506,7 @@ func (w *writer) write(b []byte) error {
 func (w *writer) ping() error {
 	info := w.info
 	if !w.committed {
-		w.info = Info{} // it is not certain yet who will answer
+		w.info = Info{Shortened: info.Shortened} // it is not certain yet who will answer
 	}
 	err := w.write(dialect.For(w.j.Format).NewEncoder(dialect.ReplyMeta{}).Encode(dialect.Event{Kind: dialect.EvPing}))
 	w.info = info
@@ -653,9 +702,9 @@ func (x *exchange) partial() {
 	if x.first > 0 {
 		per := x.e.State.charsPerToken(4, x.c)
 		if r.Usage.Prompt() == 0 {
-			r.Usage.Input = int(float64(chars(x.j.Request))/per) + 1
+			r.Usage.Input = int(float64(dialect.Size(x.j.Request))/per) + 1
 		}
-		r.Usage.Output = max(r.Usage.Output, int(float64(chars(&dialect.Request{System: r.Blocks}))/per)+1)
+		r.Usage.Output = max(r.Usage.Output, int(float64(dialect.Size(&dialect.Request{System: r.Blocks}))/per)+1)
 		res.Reply, res.Estimated = r, true
 	} else if res.Reply == nil {
 		res.Reply = r

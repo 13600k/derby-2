@@ -21,7 +21,7 @@ func TestMergeKeepsWhatAllShare(t *testing.T) {
 	m := Merge([]Named{
 		{"big", set("context_window", 1000000, "input_modalities", []string{"image", "text"}, "tools", true, "strict_tools", true, "price_input", 5, "reasoning_always_on", true, "quantization", "fp8", "cache_min_tokens", 1024, "knowledge", "2026-10")},
 		{"small", set("context_window", 128000, "input_modalities", []string{"text"}, "tools", true, "price_input", 0.5, "reasoning_always_on", false, "quantization", "q4", "cache_min_tokens", 4096, "knowledge", "2025-01")},
-	})
+	}, false)
 	want := map[string]any{
 		"context_window": 128000, "input_modalities": []string{"text"}, "tools": true, "price_input": Spread{0.5, 5},
 		"reasoning_always_on": true, "quantization": []string{"fp8", "q4"}, "cache_min_tokens": 4096, "knowledge": "2025-01",
@@ -40,7 +40,7 @@ func TestMergeKeepsWhatAllShare(t *testing.T) {
 }
 
 func TestOneNoSettlesIt(t *testing.T) {
-	m := Merge([]Named{{"a", set("tools", false)}, {"b", Set{}}, {"c", set("tools", true)}})
+	m := Merge([]Named{{"a", set("tools", false)}, {"b", Set{}}, {"c", set("tools", true)}}, false)
 	if v, ok := m.Values["tools"].(bool); !ok || v || m.Unknown["tools"] != nil || !reflect.DeepEqual(m.LimitedBy["tools"], []string{"a"}) {
 		t.Fatalf("%+v", m)
 	}
@@ -74,7 +74,7 @@ func TestSetSurvivesJSON(t *testing.T) {
 }
 
 func TestListingReadsAsBothAPIs(t *testing.T) {
-	m := Merge([]Named{{"a", set("context_window", 128000, "max_output_tokens", 8000, "reasoning", true, "reasoning_efforts", []string{"low", "high"}, "input_modalities", []string{"text", "pdf"})}})
+	m := Merge([]Named{{"a", set("context_window", 128000, "max_output_tokens", 8000, "reasoning", true, "reasoning_efforts", []string{"low", "high"}, "input_modalities", []string{"text", "pdf"})}}, false)
 	body := Listing([]Entry{{ID: "coder", Created: time.Unix(1700000000, 0), Merged: m}, {ID: "claude-coder", AliasOf: "coder", Merged: m}})
 
 	var openai struct {

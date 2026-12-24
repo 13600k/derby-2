@@ -558,3 +558,58 @@ func TestCountTokens(t *testing.T) {
 		t.Fatal(exact)
 	}
 }
+
+// TestLargestWindow: agents are told the largest window, and hear about it when
+// a smaller member had to get a summary.
+func TestLargestWindow(t *testing.T) {
+	g := newRig(t, dialect.Chat, dialect.Messages)
+	window := func(id string) string {
+		_, body := g.call("GET", "/v1/models/"+id, "")
+		var v struct {
+			N int `json:"context_length"`
+		}
+		if err := json.Unmarshal([]byte(body), &v); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(v.N)
+	}
+	if got := window("coder"); got != "100000" {
+		t.Errorf("by default the smallest window counts, not %s", got)
+	}
+	g.edit(func(e *store.Edit) {
+		e.Models[0].Window = store.Largest
+		e.Models[0].Members[0].Override.Put("context_window", 4000, caps.Override)
+	})
+	if got := window("coder"); got != "200000" {
+		t.Errorf("window %s", got)
+	}
+	g.fakes[1].Set("", fakellm.Overloaded)
+	secret := "the-blue-heron"
+	body := `{"model":"coder","stream":STREAM,"messages":[` + strings.Repeat(`{"role":"user","content":"`+secret+strings.Repeat(" blah", 100)+`"},{"role":"assistant","content":"ok"},`, 60) + `{"role":"user","content":"go on"}]}`
+	for _, stream := range []string{"true", "false"} {
+		res, got := g.call("POST", "/v1/chat/completions", strings.Replace(body, "STREAM", stream, 1))
+		if n := res.Header.Get("X-Derby2-Shortened"); res.StatusCode != 200 || n == "" || n == "0" || res.Header.Get("X-Derby2-Member") != "a" {
+			t.Errorf("stream %s: %d, shortened %q: %s", stream, res.StatusCode, n, got)
+		}
+	}
+	g.finish()
+	rows, err := g.s.Store.DB().Query("SELECT flags, detail FROM requests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var flags, detail string
+		if err := rows.Scan(&flags, &detail); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if !strings.Contains(flags, "shortened") || strings.Contains(detail, secret) || strings.Contains(detail, "Hello from") {
+			t.Errorf("the log must say that a summary was used, and not what is in it: %s %s", flags, detail)
+		}
+	}
+	if n != 2 || strings.Contains(g.log.String(), secret) {
+		t.Errorf("%d records", n)
+	}
+}

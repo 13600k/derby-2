@@ -45,10 +45,11 @@ const (
 )
 
 type Options struct {
-	Name  string        // said in replies, so tests can tell servers apart
-	Key   string        // when set, requests need it
-	Delay time.Duration // pause between pieces of a reply
-	Llama *Llama        // when set, it also acts like a llama.cpp server with slots
+	Name   string        // said in replies, so tests can tell servers apart
+	Key    string        // when set, requests need it
+	Delay  time.Duration // pause between pieces of a reply
+	Window int           // tokens that fit, 0 for any number
+	Llama  *Llama        // when set, it also acts like a llama.cpp server with slots
 }
 
 // Seen is one request the server received.
@@ -218,6 +219,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	mode := s.mode(model)
+	if s.Window > 0 && len(body)/4 > s.Window {
+		mode = TooLong
+	}
 	if s.fail(w, format, mode, retry, in, string(body)) {
 		return
 	}

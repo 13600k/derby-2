@@ -73,6 +73,9 @@ it is not known for all of them.
 - x-derby2-member: the endpoint that answered
 - x-derby2-attempts: how many were tried
 - x-derby2-dropped: optional settings that endpoint does not support
+- x-derby2-shortened: how many of the earliest turns were replaced by a summary,
+  because only a smaller endpoint was available. Nothing is lost: send the whole
+  conversation next time as usual
 - x-derby2-session: the session this request was counted under
 
 ## Headers you may send

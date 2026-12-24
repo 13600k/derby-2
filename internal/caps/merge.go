@@ -26,13 +26,19 @@ type Merged struct {
 	Unknown map[string][]string `json:"unknown"`
 }
 
-func Merge(members []Named) Merged {
+// Merge combines members. With largest, the context window is that of the
+// largest member instead of the smallest.
+func Merge(members []Named, largest bool) Merged {
 	m := Merged{Values: map[string]any{}, LimitedBy: map[string][]string{}, Unknown: map[string][]string{}}
 	if len(members) == 0 {
 		return m
 	}
 	for i := range Fields {
-		m.field(&Fields[i], members)
+		f := Fields[i]
+		if largest && f.Key == "context_window" {
+			f.Rule = Largest
+		}
+		m.field(&f, members)
 	}
 	return m
 }

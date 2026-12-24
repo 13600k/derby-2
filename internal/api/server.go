@@ -342,6 +342,6 @@ func Describe(cfg *store.Config, m *store.LogicalModel, states map[string]route.
 		a, b := math.Round(cached/measured*1000)/1000, math.Round(success/measured*1000)/1000
 		e.Live.CacheHitRate, e.Live.Uptime = &a, &b
 	}
-	e.Merged = caps.Merge(sets)
+	e.Merged = caps.Merge(sets, m.Window == store.Largest)
 	return e
 }

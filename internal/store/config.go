@@ -63,6 +63,14 @@ const (
 	NotSticky   Stickiness = "none"
 )
 
+// Window says which context window agents are told about.
+type Window string
+
+const (
+	Smallest Window = "smallest" // every member can take what agents send
+	Largest  Window = "largest"  // the router shortens conversations for smaller members
+)
+
 // LogicalModel is what agents call: one name for several members.
 type LogicalModel struct {
 	ID          string     `json:"id"`
@@ -72,6 +80,7 @@ type LogicalModel struct {
 	Placement   Placement  `json:"placement"`
 	Stickiness  Stickiness `json:"stickiness"`
 	HoldSeconds int        `json:"hold_seconds"` // how long to wait for a resting member
+	Window      Window     `json:"window"`       // empty means smallest
 	Members     []Member   `json:"members"`
 	Created     time.Time  `json:"created"`
 }
@@ -306,6 +315,9 @@ func (c *Config) Validate() error {
 		}
 		if !slices.Contains([]Stickiness{WhileCached, WholeTalk, NotSticky}, m.Stickiness) {
 			bad("%s: %q is not a known stickiness", m.ID, m.Stickiness)
+		}
+		if !slices.Contains([]Window{"", Smallest, Largest}, m.Window) {
+			bad("%s: %q is not a known context window setting", m.ID, m.Window)
 		}
 		if m.HoldSeconds < 0 || m.HoldSeconds > 600 {
 			bad("%s: holding a request is limited to 0 to 600 seconds", m.ID)

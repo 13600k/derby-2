@@ -70,13 +70,16 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 			return nil, err
 		}
 	}
+	if c.short != nil {
+		r = c.short.Apply(r)
+	}
 	// Members always stream, so that a stall shows even when the agent waits for
 	// the whole reply.
 	streamed := *r
 	streamed.Stream, streamed.WantUsage = true, true
 	r = &streamed
 	codec := dialect.For(c.format)
-	if c.format != j.Format || linked {
+	if c.format != j.Format || linked || c.short != nil {
 		if r.CacheKey == "" {
 			r.CacheKey = j.Identity.Session
 		}

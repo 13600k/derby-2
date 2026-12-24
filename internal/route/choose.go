@@ -9,6 +9,7 @@ import (
 
 	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
+	"github.com/13600k/derby-2/internal/handoff"
 	"github.com/13600k/derby-2/internal/store"
 	"github.com/13600k/derby-2/internal/upstream"
 )
@@ -24,6 +25,9 @@ type candidate struct {
 	health *health
 
 	plain bool // send no earlier reasoning
+	tight bool // it found the conversation too long
+	cuts  int  // how often that happened
+	short *handoff.Short
 }
 
 func (c *candidate) name() string { return c.e.Name }
@@ -106,35 +110,6 @@ func eachMedia(r *dialect.Request, fn func(dialect.BlockKind, *dialect.Media)) {
 	for _, t := range r.Turns {
 		walk(t.Blocks)
 	}
-}
-
-// chars measures a request's text. Media counts as a fixed amount.
-func chars(r *dialect.Request) int {
-	n := 0
-	var walk func([]dialect.Block)
-	walk = func(bs []dialect.Block) {
-		for _, b := range bs {
-			n += len(b.Text)
-			switch {
-			case b.Media != nil:
-				n += 6000
-			case b.Call != nil:
-				n += len(b.Call.Name) + len(b.Call.Args)
-			case b.Result != nil:
-				walk(b.Result.Blocks)
-			case b.Thinking != nil:
-				n += len(b.Thinking.Text)
-			}
-		}
-	}
-	walk(r.System)
-	for _, t := range r.Turns {
-		walk(t.Blocks)
-	}
-	for _, t := range r.Tools {
-		n += len(t.Name) + len(t.Description) + len(t.Schema)
-	}
-	return n
 }
 
 func (j *Job) conversation() string { return j.Model.ID + " " + j.Identity.Key() }

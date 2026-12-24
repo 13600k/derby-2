@@ -52,6 +52,9 @@ func describe(h http.Header, i route.Info) {
 	if len(i.Dropped) > 0 {
 		h.Set("X-Derby2-Dropped", header(strings.Join(i.Dropped, ", ")))
 	}
+	if i.Shortened > 0 {
+		h.Set("X-Derby2-Shortened", strconv.Itoa(i.Shortened))
+	}
 }
 
 // header makes text safe for a header.
@@ -203,7 +206,11 @@ func (s *Server) note(rec *obs.Record, k *store.APIKey, res *route.Result) {
 	if len(res.Attempts) > 0 {
 		rec.Member = last(res).Member
 	}
+	if slices.ContainsFunc(res.Attempts, func(a route.Attempt) bool { return a.Short != nil }) {
+		rec.Flags = append(rec.Flags, "shortened")
+	}
 	if res.Reply == nil {
+		s.Limiter.Spend(k.ID, rec.Session, res.Cost, res.Extra)
 		return
 	}
 	u := res.Reply.Usage
@@ -215,7 +222,7 @@ func (s *Server) note(rec *obs.Record, k *store.APIKey, res *route.Result) {
 	if res.Reply.Stop.Reason == dialect.StopRefusal && !slices.Contains(rec.Flags, "refusal") {
 		rec.Flags = append(rec.Flags, "refusal")
 	}
-	s.Limiter.Spend(k.ID, rec.Session, res.Cost, u.Prompt()+u.Output)
+	s.Limiter.Spend(k.ID, rec.Session, res.Cost, u.Prompt()+u.Output+res.Extra)
 }
 
 func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
