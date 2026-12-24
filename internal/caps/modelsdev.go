@@ -75,6 +75,9 @@ func (m devModel) set() Set {
 	if m.StructuredOutput != nil {
 		s.Put("structured_output", *m.StructuredOutput, Catalog)
 	}
+	if m.Temperature != nil {
+		s.Put("sampling", *m.Temperature, Catalog)
+	}
 	for _, o := range m.ReasoningOptions {
 		if o.Type == "effort" {
 			s.Put("reasoning_efforts", o.Values, Catalog)

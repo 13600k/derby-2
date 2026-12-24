@@ -79,6 +79,7 @@ type Member struct {
 	MaxConcurrent int            `json:"max_concurrent"` // 0 means no limit
 	Format        dialect.Format `json:"format"`         // empty picks the best one per request
 	Timers        Timers         `json:"timers"`
+	Rejects       []string       `json:"rejects"` // optional settings it is known to refuse
 	Catalog       caps.Set       `json:"catalog"`
 	Reported      caps.Set       `json:"reported"`
 	Tested        caps.Set       `json:"tested"`

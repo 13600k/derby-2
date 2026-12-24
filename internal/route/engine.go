@@ -1,0 +1,693 @@
+package route
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/13600k/derby-2/internal/caps"
+	"github.com/13600k/derby-2/internal/dialect"
+	"github.com/13600k/derby-2/internal/session"
+	"github.com/13600k/derby-2/internal/store"
+	"github.com/13600k/derby-2/internal/upstream"
+)
+
+type Engine struct {
+	State   *State
+	Client  *upstream.Client
+	Fetcher *upstream.Fetcher
+	Sealer  *dialect.Sealer
+	// KeepAlive is how long an agent may hear nothing before it gets a sign of
+	// life.
+	KeepAlive time.Duration
+
+	refused *tokens
+	sigMu   sync.Mutex
+	sigs    map[string]string
+}
+
+func NewEngine(c *upstream.Client, f *upstream.Fetcher, s *dialect.Sealer) *Engine {
+	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, KeepAlive: 15 * time.Second, refused: newTokens(), sigs: map[string]string{}}
+}
+
+// Info describes a reply as it begins.
+type Info struct {
+	Member   string // the endpoint's name; empty if a keep-alive had to go out first
+	Attempts int
+	Dropped  []string
+}
+
+// Sink receives a streamed reply.
+type Sink interface {
+	// Open is called once, before the first Write.
+	Open(Info)
+	Write([]byte) error
+}
+
+// Job is one request from an agent.
+type Job struct {
+	ID       string
+	Config   *store.Config
+	Model    *store.LogicalModel
+	Format   dialect.Format
+	Body     []byte
+	Request  *dialect.Request
+	Header   http.Header
+	Identity session.Identity
+	Sink     Sink // needed when Request.Stream is set
+	Keep     bool // also return the whole reply of a streamed request
+
+	chars    int
+	hour     bool // the agent asked for a one-hour cache
+	local    *dialect.Request
+	localErr error
+}
+
+// Attempt is one member's try at a request.
+type Attempt struct {
+	Member   string         `json:"member"`
+	Endpoint string         `json:"endpoint"`
+	Name     string         `json:"name"`
+	Model    string         `json:"model"`
+	Format   dialect.Format `json:"api"`
+	Start    time.Time      `json:"start"`
+	FirstMS  int64          `json:"first_token_ms"`
+	MS       int64          `json:"duration_ms"`
+	Status   int            `json:"status"`
+	Class    dialect.Class  `json:"class"` // empty when it worked
+	Message  string         `json:"message"`
+}
+
+type Result struct {
+	Err      *dialect.APIError
+	Opened   bool // bytes were sent to the agent
+	Gone     bool // the agent hung up, or was cut off
+	Body     []byte
+	Reply    *dialect.Response
+	Attempts []Attempt
+	Info     Info
+	// Raw means Err.Raw is written in the agent's own format.
+	Raw    bool
+	Cost   float64
+	First  time.Duration // from the request's arrival to its first output
+	Waited time.Duration // spent holding for a member
+}
+
+const (
+	maxAttempts = 16
+	maxEvent    = 32 << 20
+	unsupported = "unsupported_feature" // the router's own code, no provider uses it
+)
+
+// Serve carries a request to a member and its reply back. For a streamed
+// request it writes to the sink, except for an error before anything was sent,
+// which it returns for the caller to write.
+func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
+	began := time.Now()
+	res := &Result{}
+	w := &writer{j: j, res: res, last: began}
+	j.chars = chars(j.Request)
+	eachHint(j.Request, func(h *dialect.CacheHint) { j.hour = j.hour || h.TTL == "1h" })
+
+	all, lacking := candidates(j)
+	if len(all) == 0 {
+		res.Err = nobody(j, lacking)
+		return res
+	}
+	hold := began.Add(time.Duration(j.Model.HoldSeconds) * time.Second)
+	skip := map[string]bool{}
+	var last, refusal *dialect.APIError // refusal: a complaint about the request itself
+	for tries := 0; tries < maxAttempts; {
+		c := e.State.pick(j, all, skip)
+		if c == nil {
+			at, ok := e.State.next(all, skip)
+			if !ok || at.After(hold) || !time.Now().Before(hold) {
+				if res.Err = refusal; refusal == nil {
+					res.Err = e.State.exhausted(j, all, last)
+				}
+				break
+			}
+			from := time.Now()
+			alive := e.hold(ctx, w, at)
+			res.Waited += time.Since(from)
+			if !alive {
+				res.Gone = true
+				break
+			}
+			continue
+		}
+		tries++
+		err, gone := e.try(ctx, j, c, w, began)
+		e.State.release(c)
+		if gone {
+			res.Gone = true
+			break
+		}
+		if err == nil {
+			e.State.settle(j, c)
+			break
+		}
+		if last = err; res.Opened && w.committed || err.Class == dialect.Policy {
+			res.Err = err
+			break
+		}
+		rested := false
+		switch {
+		case err.Class == dialect.TooLong:
+			window, _ := c.caps.Int("context_window")
+			for _, o := range all { // only a larger member can help
+				if n, ok := o.caps.Int("context_window"); o == c || ok && n <= window {
+					skip[o.m.ID] = true
+				}
+			}
+			refusal = err
+		case err.Class.FailOver():
+			e.State.mu.Lock()
+			rested = e.State.resting(c.e, c.m) != nil
+			e.State.mu.Unlock()
+		case err.Code == unsupported:
+			if refusal == nil {
+				refusal = err
+			}
+		case c.format == j.Format:
+			res.Err = err // the request is at fault, and the agent's own words were sent
+		default:
+			// The translation may be at fault. Only a member that gets the
+			// original can tell.
+			if refusal == nil {
+				refusal = err
+			}
+			for _, o := range all {
+				if o.format != j.Format {
+					skip[o.m.ID] = true
+				}
+			}
+		}
+		if res.Err != nil {
+			break
+		}
+		if !rested {
+			skip[c.m.ID] = true
+		}
+	}
+	if res.Err == nil && res.Reply == nil && !res.Gone {
+		res.Err = e.State.exhausted(j, all, last)
+	}
+	if res.Err != nil && res.Opened && !w.ended {
+		w.fail(res.Err)
+	}
+	return res
+}
+
+func eachHint(r *dialect.Request, fn func(*dialect.CacheHint)) {
+	for _, t := range r.Tools {
+		if t.Cache != nil {
+			fn(t.Cache)
+		}
+	}
+	for _, t := range append([]dialect.Turn{{Blocks: r.System}}, r.Turns...) {
+		for _, b := range t.Blocks {
+			if b.Cache != nil {
+				fn(b.Cache)
+			}
+		}
+	}
+}
+
+func nobody(j *Job, lacking map[string]string) *dialect.APIError {
+	if len(lacking) == 0 {
+		return &dialect.APIError{Class: dialect.Resting, Status: 503, Type: "api_error", Code: "no_members", Message: "The model \"" + j.Model.ID + "\" has no member that is switched on."}
+	}
+	var what []string
+	for _, v := range lacking {
+		what = append(what, v)
+	}
+	slices.Sort(what)
+	return &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Code: unsupported,
+		Message: "No member of \"" + j.Model.ID + "\" supports what this request needs: " + strings.Join(slices.Compact(what), ", ") + "."}
+}
+
+// hold waits until a member may be free, and keeps the agent on the line.
+func (e *Engine) hold(ctx context.Context, w *writer, at time.Time) bool {
+	changed := e.State.Changed()
+	timer := time.NewTimer(max(time.Until(at), 10*time.Millisecond))
+	defer timer.Stop()
+	alive := time.NewTicker(max(e.KeepAlive/3, time.Millisecond))
+	defer alive.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+			return true
+		case <-timer.C:
+			return true
+		case <-alive.C:
+			if w.quiet(e.KeepAlive) && w.ping() != nil {
+				return false
+			}
+		}
+	}
+}
+
+// try sends the request to one member. It repeats the call when the member
+// refuses an optional setting or old reasoning, which are left out then.
+func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began time.Time) (*dialect.APIError, bool) {
+	for again := 0; ; again++ {
+		start, clock := time.Now(), e.State.now()
+		p, err := e.prepare(ctx, j, c)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, true
+			}
+			var bad *dialect.APIError
+			if !errors.As(err, &bad) {
+				bad = &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Code: unsupported, Message: err.Error()}
+				var un *dialect.Unsupported
+				if errors.As(err, &un) {
+					bad.Message = "No available member of \"" + j.Model.ID + "\" supports what this request needs: " + un.Feature + "."
+				}
+			}
+			return bad, false
+		}
+		w.info = Info{Member: c.name(), Attempts: len(w.res.Attempts) + 1, Dropped: p.dropped}
+		x := &exchange{e: e, j: j, c: c, p: p, w: w, start: start}
+		fail, gone := x.run(ctx)
+		a := Attempt{Member: c.m.ID, Endpoint: c.e.ID, Name: c.name(), Model: c.m.Model, Format: c.format, Start: start.UTC(), FirstMS: x.first.Milliseconds(), MS: time.Since(start).Milliseconds(), Status: 200}
+		switch {
+		case gone:
+			a.Class, a.Status = "agent_left", 499
+		case fail != nil:
+			a.Class, a.Status, a.Message = fail.Class, fail.Status, fail.Message
+		}
+		w.res.Attempts = append(w.res.Attempts, a)
+		if gone {
+			w.res.Reply, w.res.Cost = x.col.Finish(), cost(c.caps, x.col.Usage)
+			return nil, true
+		}
+		if fail == nil {
+			w.res.Reply, w.res.Info = x.col.Finish(), w.info
+			w.res.Cost = cost(c.caps, w.res.Reply.Usage)
+			w.res.First = start.Sub(began) + x.first
+			e.State.Succeed(c.e, c.m, Outcome{Started: clock, First: x.first, Total: time.Since(start), Usage: w.res.Reply.Usage, Chars: j.chars})
+			return nil, false
+		}
+		if fail.Class.FailOver() {
+			e.State.Fail(c.e, c.m, fail, clock)
+		}
+		w.res.Raw = c.format == j.Format && len(fail.Raw) > 0
+		if w.committed || again > 5 {
+			return fail, false
+		}
+		if fail.Class == dialect.BadReasoning && !c.plain {
+			c.plain = true
+			continue
+		}
+		if e.State.Learn(c.e, c.m, c.format, upstream.Learn(c.format, fail, j.Request.Reasoning.Effort)) {
+			continue
+		}
+		return fail, false
+	}
+}
+
+func cost(s caps.Set, u dialect.Usage) float64 {
+	in, _ := s.Num("price_input")
+	out, _ := s.Num("price_output")
+	read, ok := s.Num("price_cache_read")
+	if !ok {
+		read = in
+	}
+	write, ok := s.Num("price_cache_write")
+	if !ok {
+		write = in
+	}
+	return (float64(u.Input)*in + float64(u.CacheRead)*read + float64(u.CacheWrite)*write + float64(u.Output)*out) / 1e6
+}
+
+// writer sends a reply to the agent.
+type writer struct {
+	j         *Job
+	res       *Result
+	info      Info
+	last      time.Time
+	committed bool // part of a reply was sent, so no other member can take over
+	ended     bool // the stream has its last event
+	seq       int
+}
+
+func (w *writer) quiet(d time.Duration) bool {
+	return w.j.Request.Stream && time.Since(w.last) >= d
+}
+
+func (w *writer) write(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	if !w.res.Opened {
+		w.res.Opened = true
+		w.j.Sink.Open(w.info)
+	}
+	w.last = time.Now()
+	return w.j.Sink.Write(b)
+}
+
+func (w *writer) ping() error {
+	info := w.info
+	if !w.committed {
+		w.info = Info{} // it is not certain yet who will answer
+	}
+	err := w.write(dialect.For(w.j.Format).NewEncoder(dialect.ReplyMeta{}).Encode(dialect.Event{Kind: dialect.EvPing}))
+	w.info = info
+	return err
+}
+
+func (w *writer) fail(err *dialect.APIError) {
+	w.ended = true
+	_ = w.write(dialect.For(w.j.Format).EncodeStreamError(err, dialect.ReplyMeta{ID: replyID(w.j), Model: w.j.Request.Model, Request: w.j.Request, Created: time.Now().Unix()}, w.seq))
+}
+
+func replyID(j *Job) string {
+	return map[dialect.Format]string{dialect.Chat: "chatcmpl-", dialect.Messages: "msg_", dialect.Responses: "resp_"}[j.Format] + j.ID
+}
+
+// exchange is one call to a member and the reading of its reply.
+type exchange struct {
+	e     *Engine
+	j     *Job
+	c     *candidate
+	p     *prepared
+	w     *writer
+	start time.Time
+
+	dec     dialect.StreamDecoder
+	col     dialect.Collector
+	agg     dialect.Aggregator
+	fixer   *dialect.Fixer
+	enc     dialect.StreamEncoder
+	meta    dialect.ReplyMeta
+	pending []byte // held back until the member proves it can answer
+
+	first    time.Duration
+	progress time.Time // when output last arrived
+	heard    bool      // anything arrived, even a keep-alive
+	pinged   bool      // a keep-alive arrived since the last output
+	block    dialect.BlockKind
+}
+
+type opened struct {
+	s   *upstream.Stream
+	err *dialect.APIError
+}
+
+type chunk struct {
+	ev  dialect.SSE
+	err error
+}
+
+func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
+
+// limit is how long the member may now stay silent, counted from its last
+// output, or from the start.
+func (x *exchange) limit(t store.Timers) time.Duration {
+	thinks, known := x.c.caps.Bool("reasoning")
+	may := x.j.Request.Reasoning.Wanted() || known && thinks && !x.j.Request.Reasoning.Off
+	quiet := t.Gap
+	switch {
+	case !x.col.Done && x.first == 0:
+		quiet = t.FirstToken
+		if may && (x.heard || x.c.kind.Quiet) {
+			quiet = max(t.Thinking, t.FirstToken)
+		}
+	case x.col.Done: // only closing words are missing
+		quiet = min(t.Gap, 10)
+	case x.block == dialect.KindThinking, x.block == dialect.KindToolCall && x.pinged:
+		// Some providers send a long tool argument in one piece, with nothing
+		// but keep-alives before it.
+		quiet = max(t.Thinking, t.Gap)
+	case x.block == "" && may:
+		quiet = max(t.Gap, t.FirstToken)
+	}
+	return seconds(quiet)
+}
+
+func (x *exchange) run(ctx context.Context) (*dialect.APIError, bool) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // hangs up on the member, whatever happened
+
+	t := x.c.m.Timers.OrDefault()
+	x.progress = x.start
+	x.dec = dialect.For(x.c.format).NewDecoder()
+	r := x.j.Request
+	x.meta = dialect.ReplyMeta{
+		ID: replyID(x.j), Model: r.Model, Created: x.start.Unix(), Request: r, Sealer: x.e.Sealer, KeepSignature: x.e.keepSignature,
+		Origin: dialect.Origin{Format: x.c.format, Endpoint: x.c.e.ID, Model: x.c.m.Model},
+	}
+	if !x.p.raw {
+		x.fixer = dialect.NewFixer(x.meta)
+		x.enc = dialect.For(x.j.Format).NewEncoder(x.meta)
+	} else if !r.Stream || x.j.Keep {
+		x.agg = dialect.For(x.c.format).NewAggregator()
+	}
+
+	open := make(chan opened, 1)
+	go func() {
+		s, err := x.e.Client.Open(ctx, upstream.Call{Endpoint: x.c.e, Model: x.c.m.Model, Format: x.c.format, Body: x.p.body, Header: x.j.Header, Connect: seconds(t.Connect)})
+		open <- opened{s, err}
+	}()
+	chunks := make(chan chunk)
+	timer := time.NewTimer(x.limit(t))
+	defer timer.Stop()
+	alive := time.NewTicker(max(x.e.KeepAlive/3, time.Millisecond))
+	defer alive.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, true
+		case o := <-open:
+			if o.err != nil {
+				if ctx.Err() != nil {
+					return nil, true
+				}
+				return o.err, false
+			}
+			go read(ctx, o.s.Body, chunks)
+		case <-timer.C:
+			if x.col.Done {
+				return x.finish()
+			}
+			if x.first == 0 {
+				return &dialect.APIError{Class: dialect.FirstToken, Status: 504, Type: "api_error", Message: "The member sent no output in time."}, false
+			}
+			return x.broken("The member stopped sending midway through its reply."), false
+		case <-alive.C:
+			if x.w.quiet(x.e.KeepAlive) && x.w.ping() != nil {
+				return nil, true
+			}
+		case k := <-chunks:
+			if k.err != nil {
+				if ctx.Err() != nil {
+					return nil, true
+				}
+				if k.err == io.EOF {
+					if fail, gone := x.take(x.dec.End(), nil); fail != nil || gone {
+						return fail, gone
+					}
+				}
+				if x.col.Done {
+					return x.finish()
+				}
+				if errors.Is(k.err, dialect.ErrLineTooLong) {
+					return x.broken("The member sent an event that is too large."), false
+				}
+				if x.first == 0 && len(x.pending) == 0 {
+					return &dialect.APIError{Class: dialect.Unreachable, Status: 502, Type: "api_error", Message: "The member closed the connection without answering."}, false
+				}
+				return x.broken("The member's reply broke off."), false
+			}
+			evs, err := x.dec.Decode(k.ev)
+			if err != nil {
+				return &dialect.APIError{Class: dialect.Server, Status: 502, Type: "api_error", Message: "The member sent something that is not a valid reply."}, false
+			}
+			if fail, gone := x.take(evs, &k.ev); fail != nil || gone {
+				return fail, gone
+			}
+			timer.Reset(max(time.Until(x.progress.Add(x.limit(t))), 0))
+		}
+	}
+}
+
+func read(ctx context.Context, body io.ReadCloser, out chan<- chunk) {
+	defer body.Close()
+	r := dialect.NewSSEReader(body, maxEvent)
+	for {
+		ev, err := r.Next()
+		select {
+		case out <- chunk{ev, err}:
+		case <-ctx.Done():
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (x *exchange) broken(msg string) *dialect.APIError {
+	return &dialect.APIError{Class: dialect.Stalled, Status: 502, Type: "api_error", Message: msg + " Send the request again."}
+}
+
+// take handles the events of one piece of the reply. raw is nil at the end.
+func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIError, bool) {
+	commit := false
+	var fail *dialect.APIError
+	for _, ev := range evs {
+		x.heard = true
+		if !ev.Progress() {
+			x.pinged = x.pinged || ev.Kind == dialect.EvPing
+			if ev.Kind == dialect.EvError {
+				fail = ev.Err
+			}
+			continue
+		}
+		x.progress, x.pinged = time.Now(), false
+		if x.first == 0 {
+			x.first = max(time.Since(x.start), time.Microsecond)
+		}
+		switch ev.Kind {
+		case dialect.EvBlockStart:
+			x.block = ev.Block.Kind
+			continue // some servers open a block and only then fail
+		case dialect.EvBlockStop:
+			x.block = ""
+		}
+		commit = true
+	}
+	if fail != nil && !x.w.committed {
+		return fail, false
+	}
+
+	var out []byte
+	if x.p.raw {
+		for _, ev := range evs {
+			x.col.Add(ev)
+		}
+		if raw != nil {
+			if x.agg != nil && len(raw.Data) > 0 {
+				if err := x.agg.Add(*raw); err != nil {
+					return &dialect.APIError{Class: dialect.Server, Status: 502, Type: "api_error", Message: "The member sent something that is not a valid reply."}, false
+				}
+			}
+			if x.w.seq++; !x.extra(raw) {
+				out = raw.Raw
+				if !bytes.HasSuffix(out, []byte("\n\n")) && !bytes.HasSuffix(out, []byte("\r\n\r\n")) {
+					out = append(slices.Clone(out), "\n\n"...)
+				}
+			}
+		}
+	} else {
+		for _, ev := range x.fixer.Fix(evs) {
+			x.col.Add(ev)
+			if ev.Kind == dialect.EvError {
+				fail = ev.Err
+				if !x.w.committed {
+					return fail, false
+				}
+			}
+			out = append(out, x.enc.Encode(ev)...)
+		}
+	}
+	if !x.j.Request.Stream {
+		return fail, false
+	}
+	if !x.w.committed && !commit {
+		x.pending = append(x.pending, out...)
+		return fail, false
+	}
+	if !x.w.committed {
+		out = append(x.pending, out...)
+		x.pending, x.w.committed = nil, true
+	}
+	x.w.ended = x.w.ended || fail != nil
+	if err := x.w.write(out); err != nil {
+		return nil, true
+	}
+	return fail, false
+}
+
+// extra spots the usage report that the router asked for and the agent did not.
+func (x *exchange) extra(s *dialect.SSE) bool {
+	if x.c.format != dialect.Chat || x.j.Request.WantUsage || !bytes.Contains(s.Data, []byte(`"usage"`)) {
+		return false
+	}
+	var v struct {
+		Choices []jsontext.Value `json:"choices"`
+		Usage   jsontext.Value   `json:"usage"`
+	}
+	return json.Unmarshal(s.Data, &v, jsontext.AllowInvalidUTF8(true)) == nil && len(v.Choices) == 0 && len(v.Usage) > 0 && v.Usage.Kind() == '{'
+}
+
+// finish completes a reply whose last event has arrived.
+func (x *exchange) finish() (*dialect.APIError, bool) {
+	if len(x.pending) > 0 { // a reply without any content
+		x.w.committed = true
+		if x.w.write(x.pending) != nil {
+			return nil, true
+		}
+		x.pending = nil
+	}
+	x.w.ended = true
+	if x.j.Request.Stream && !x.j.Keep {
+		return nil, false
+	}
+	if x.agg == nil {
+		x.w.res.Body = dialect.For(x.j.Format).EncodeResponse(x.col.Finish(), x.meta)
+		return nil, false
+	}
+	body, err := x.agg.Result()
+	if err != nil {
+		if x.w.committed {
+			return nil, false // the agent has its reply; only the copy is missing
+		}
+		return &dialect.APIError{Class: dialect.Server, Status: 502, Type: "api_error", Message: "The member's reply was incomplete."}, false
+	}
+	x.w.res.Body = body
+	return nil, false
+}
+
+// Watch tests resting members once their rest is over, until ctx ends.
+func (e *Engine) Watch(ctx context.Context, config func() *store.Config, every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			for _, c := range e.State.due(config()) {
+				go func() {
+					defer e.State.tested(c)
+					ctx, cancel := context.WithTimeout(ctx, seconds(c.m.Timers.OrDefault().FirstToken))
+					defer cancel()
+					start := e.State.now()
+					err := e.Client.Check(ctx, c.e, c.m)
+					switch {
+					case err == nil || !err.Class.FailOver(): // a complaint about the test itself still proves it is up
+						e.State.Succeed(c.e, c.m, Outcome{Started: start})
+					case ctx.Err() == context.Canceled:
+					default:
+						e.State.Fail(c.e, c.m, err, start)
+					}
+				}()
+			}
+		}
+	}
+}

@@ -1,0 +1,313 @@
+package route
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/13600k/derby-2/internal/caps"
+	"github.com/13600k/derby-2/internal/dialect"
+	"github.com/13600k/derby-2/internal/store"
+	"github.com/13600k/derby-2/internal/upstream"
+)
+
+// candidate is a member that could serve a request.
+type candidate struct {
+	e      *store.Endpoint
+	m      *store.Member
+	kind   *upstream.Kind
+	format dialect.Format
+	caps   caps.Set
+	index  int
+	health *health
+
+	plain bool // send no earlier reasoning
+}
+
+func (c *candidate) name() string { return c.e.Name }
+
+// candidates lists the members that can serve a request at all. For the rest it
+// says what they lack.
+func candidates(j *Job) (out []*candidate, lacking map[string]string) {
+	lacking = map[string]string{}
+	for i := range j.Model.Members {
+		m := &j.Model.Members[i]
+		e := j.Config.Endpoint(m.EndpointID)
+		if e == nil || !e.Enabled || !m.Enabled {
+			continue
+		}
+		c := &candidate{e: e, m: m, kind: upstream.KindOf(e.Kind), caps: m.Caps(), index: i}
+		switch {
+		case m.Format != "":
+			c.format = m.Format
+		case slices.Contains(e.Formats, j.Format):
+			c.format = j.Format
+		default:
+			c.format = e.Formats[0]
+		}
+		if len(j.Request.Needs) > 0 && c.format != j.Format {
+			lacking[e.Name] = strings.Join(j.Request.Needs, ", ")
+			continue
+		}
+		if what := missing(j.Request, c.caps); what != "" {
+			lacking[e.Name] = what
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, lacking
+}
+
+// missing names something the request depends on that the member is known to
+// lack.
+func missing(r *dialect.Request, s caps.Set) string {
+	if len(r.Tools) > 0 && s.Lacks("tools", "") {
+		return "tool calls"
+	}
+	if (r.ToolChoice.Mode == "required" || r.ToolChoice.Mode == "tool") && s.Lacks("forced_tool_choice", "") {
+		return "forcing a tool call"
+	}
+	if o := r.Output; o != nil && s.Lacks("structured_output", "") && (o.Schema != nil || s.Lacks("json_mode", "")) {
+		return "structured output"
+	}
+	found := ""
+	eachMedia(r, func(k dialect.BlockKind, m *dialect.Media) {
+		in, name := "", ""
+		switch {
+		case k == dialect.KindImage:
+			in, name = "image", "image input"
+		case k == dialect.KindAudio:
+			in, name = "audio", "audio input"
+		case k == dialect.KindFile && m.MIME == "application/pdf":
+			in, name = "pdf", "PDF input"
+		}
+		if in != "" && s.Lacks("input_modalities", in) {
+			found = name
+		}
+	})
+	return found
+}
+
+func eachMedia(r *dialect.Request, fn func(dialect.BlockKind, *dialect.Media)) {
+	var walk func([]dialect.Block)
+	walk = func(bs []dialect.Block) {
+		for i := range bs {
+			if bs[i].Media != nil {
+				fn(bs[i].Kind, bs[i].Media)
+			}
+			if bs[i].Result != nil {
+				walk(bs[i].Result.Blocks)
+			}
+		}
+	}
+	walk(r.System)
+	for _, t := range r.Turns {
+		walk(t.Blocks)
+	}
+}
+
+// chars measures a request's text. Media counts as a fixed amount.
+func chars(r *dialect.Request) int {
+	n := 0
+	var walk func([]dialect.Block)
+	walk = func(bs []dialect.Block) {
+		for _, b := range bs {
+			n += len(b.Text)
+			switch {
+			case b.Media != nil:
+				n += 6000
+			case b.Call != nil:
+				n += len(b.Call.Name) + len(b.Call.Args)
+			case b.Result != nil:
+				walk(b.Result.Blocks)
+			case b.Thinking != nil:
+				n += len(b.Thinking.Text)
+			}
+		}
+	}
+	walk(r.System)
+	for _, t := range r.Turns {
+		walk(t.Blocks)
+	}
+	for _, t := range r.Tools {
+		n += len(t.Name) + len(t.Description) + len(t.Schema)
+	}
+	return n
+}
+
+func (j *Job) conversation() string { return j.Model.ID + " " + j.Identity.Key() }
+
+// pick reserves the best member that is free now, or returns nil. skip holds
+// members that already failed this request.
+func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	var free []*candidate
+	for _, c := range all {
+		if skip[c.m.ID] || s.resting(c.e, c.m) != nil {
+			continue
+		}
+		if h := s.at(target(c.e, c.m)); c.m.MaxConcurrent > 0 && h.active >= c.m.MaxConcurrent {
+			continue
+		}
+		free = append(free, c)
+	}
+	if len(free) == 0 {
+		return nil
+	}
+
+	small := func(c *candidate) bool {
+		window, ok := c.caps.Int("context_window")
+		per := 4.0
+		if h := s.health[target(c.e, c.m)]; h != nil && h.Chars > 0 {
+			per = h.Chars
+		}
+		return ok && float64(j.chars)/per > float64(window)
+	}
+	load := func(c *candidate) float64 {
+		return float64(s.at(target(c.e, c.m)).active) / float64(max(c.m.MaxConcurrent, 1))
+	}
+	price := func(c *candidate) float64 { // agents read far more than they write
+		in, ok := c.caps.Num("price_input")
+		out, _ := c.caps.Num("price_output")
+		if !ok {
+			return 1e9
+		}
+		return in + out/5
+	}
+	slices.SortStableFunc(free, func(a, b *candidate) int {
+		if x, y := small(a), small(b); x != y {
+			if x {
+				return 1
+			}
+			return -1
+		}
+		switch j.Model.Placement {
+		case store.ByLoad:
+			if d := cmp.Compare(load(a), load(b)); d != 0 {
+				return d
+			}
+		case store.Fastest: // unmeasured members go first, to be measured
+			if d := cmp.Compare(s.at(target(a.e, a.m)).FirstMS, s.at(target(b.e, b.m)).FirstMS); d != 0 {
+				return d
+			}
+		case store.Cheapest:
+			if d := cmp.Compare(price(a), price(b)); d != 0 {
+				return d
+			}
+		}
+		return cmp.Compare(a.index, b.index)
+	})
+
+	best := free[0]
+	if j.Model.Stickiness != store.NotSticky {
+		p, known := s.places[j.conversation()]
+		if known && j.Model.Stickiness == store.WhileCached && !now.Before(p.Until) {
+			known = false
+		}
+		if !known && !j.Identity.Main() { // a new subagent joins others like it
+			p, known = s.starts[j.Model.ID+" "+j.Identity.Prefix]
+			known = known && now.Before(p.Until)
+		}
+		if known {
+			for _, c := range free {
+				if c.m.ID == p.Member && !small(c) {
+					best = c
+				}
+			}
+		}
+	}
+	s.at(target(best.e, best.m)).active++
+	if !j.Identity.Main() {
+		// Remember the start at once, so that subagents launched together meet.
+		key := j.Model.ID + " " + j.Identity.Prefix
+		if p, ok := s.starts[key]; !ok || !now.Before(p.Until) || p.Member == best.m.ID {
+			s.remember(s.starts, key, place{best.m.ID, now, now.Add(j.warmth(best))})
+		}
+	}
+	return best
+}
+
+// warmth is how long a member probably keeps this conversation cached.
+func (j *Job) warmth(c *candidate) time.Duration {
+	d := c.kind.CacheTTL
+	if n, ok := c.caps.Int("cache_ttl_seconds"); ok {
+		d = time.Duration(n) * time.Second
+	}
+	if j.hour {
+		d = max(d, time.Hour)
+	}
+	return d
+}
+
+// settle remembers where a conversation lives now.
+func (s *State) settle(j *Job, c *candidate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.remember(s.places, j.conversation(), place{c.m.ID, s.now(), s.now().Add(j.warmth(c))})
+}
+
+// next says when the earliest of the members may be free again. ok is false when
+// none will be without help.
+func (s *State) next(all []*candidate, skip map[string]bool) (at time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range all {
+		if skip[c.m.ID] {
+			continue
+		}
+		t := s.now().Add(time.Second) // full: a place may open any moment
+		if h := s.resting(c.e, c.m); h != nil {
+			if t = h.Until; h.Test {
+				t = later(t, s.now()).Add(time.Second) // the test takes a moment
+			}
+		}
+		if !ok || t.Before(at) {
+			at, ok = t, true
+		}
+	}
+	return at, ok
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+// exhausted explains to an agent why nobody can take its request.
+func (s *State) exhausted(j *Job, all []*candidate, last *dialect.APIError) *dialect.APIError {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	var why []string
+	var soonest time.Time
+	for _, c := range all {
+		reason := "failed on this request"
+		if h := s.resting(c.e, c.m); h != nil {
+			reason = strings.ReplaceAll(string(h.Class), "_", " ")
+			if !h.Test {
+				reason += ", back in " + max(h.Until.Sub(now), time.Second).Round(time.Second).String()
+			}
+			if soonest.IsZero() || h.Until.Before(soonest) {
+				soonest = h.Until
+			}
+		} else if n := s.at(target(c.e, c.m)).active; c.m.MaxConcurrent > 0 && n >= c.m.MaxConcurrent {
+			reason, soonest = "at its limit of simultaneous requests", now.Add(2*time.Second)
+		}
+		why = append(why, c.name()+": "+reason)
+	}
+	err := &dialect.APIError{Class: dialect.Resting, Status: 503, Type: "overloaded_error", Code: "all_members_unavailable",
+		Message: fmt.Sprintf("No member of %q can take this request right now (%s).", j.Model.ID, strings.Join(why, "; "))}
+	if !soonest.IsZero() {
+		err.RetryAfter = max(soonest.Sub(now), time.Second)
+	}
+	if soonest.IsZero() && last != nil {
+		err.RetryAfter = time.Second
+	}
+	return err
+}

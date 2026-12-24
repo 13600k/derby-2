@@ -1,0 +1,256 @@
+package upstream
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/13600k/derby-2/internal/caps"
+	"github.com/13600k/derby-2/internal/dialect"
+	"github.com/13600k/derby-2/internal/fakellm"
+	"github.com/13600k/derby-2/internal/store"
+)
+
+func client(secret string) *Client { return NewClient("test", func(string) string { return secret }) }
+
+func TestCredentialsAndHeaders(t *testing.T) {
+	fake := fakellm.New(fakellm.Options{Key: "sk-provider"})
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	agent := http.Header{"Authorization": {"Bearer d2_agent"}, "X-Api-Key": {"d2_agent"}, "Cookie": {"a=b"}, "Anthropic-Beta": {"one", "two"}, "X-Forwarded-For": {"1.2.3.4"}}
+	for auth, name := range map[string]string{"bearer": "Authorization", "x-api-key": "X-Api-Key"} {
+		e := &store.Endpoint{ID: "e", BaseURL: srv.URL + "/v1", Auth: auth, Headers: map[string]string{"X-Team": "blue"}}
+		s, fail := client("sk-provider").Open(t.Context(), Call{Endpoint: e, Model: "ok", Format: dialect.Messages, Body: []byte(`{"model":"ok","stream":true}`), Header: agent})
+		if fail != nil {
+			t.Fatal(fail)
+		}
+		s.Body.Close()
+		h := fake.Requests()[len(fake.Requests())-1].Header
+		if !strings.Contains(h.Get(name), "sk-provider") || h.Get("Cookie") != "" || h.Get("X-Forwarded-For") != "" || h.Get("X-Team") != "blue" ||
+			!slices.Equal(h.Values("Anthropic-Beta"), []string{"one", "two"}) || h.Get("Anthropic-Version") == "" {
+			t.Fatalf("%s: %v", auth, h)
+		}
+		for k, v := range h {
+			if strings.Contains(strings.Join(v, " "), "d2_agent") {
+				t.Fatalf("the agent's key was forwarded in %s", k)
+			}
+		}
+	}
+}
+
+func TestFailuresNeverShowTheKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		_, _ = io.WriteString(w, `{"error":{"message":"Bad key `+strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")+`"}}`)
+	}))
+	defer srv.Close()
+	e := &store.Endpoint{ID: "e", BaseURL: srv.URL, Auth: "bearer"}
+	_, fail := client("sk-provider-key").Open(t.Context(), Call{Endpoint: e, Format: dialect.Chat})
+	if fail == nil || fail.Class != dialect.Auth || strings.Contains(fail.Message+string(fail.Raw), "sk-provider-key") {
+		t.Fatalf("%+v", fail)
+	}
+}
+
+func TestUnusableEndpoints(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("followed a redirect with %v", r.Header)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect/chat/completions":
+			http.Redirect(w, r, other.URL, 307)
+		case "/json/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"x","choices":[]}`)
+		case "/error/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"error":{"code":"server_is_overloaded","message":"busy"}}`)
+		}
+	}))
+	defer srv.Close()
+	gone := httptest.NewServer(nil)
+	gone.Close()
+	for base, want := range map[string]dialect.Class{srv.URL + "/redirect": dialect.Unreachable, srv.URL + "/json": dialect.Server, srv.URL + "/error": dialect.Overloaded, gone.URL: dialect.Unreachable} {
+		_, fail := client("k").Open(t.Context(), Call{Endpoint: &store.Endpoint{BaseURL: base, Auth: "bearer"}, Format: dialect.Chat, Connect: time.Second})
+		if fail == nil || fail.Class != want || strings.Contains(fail.Message, "127.0.0.1") {
+			t.Errorf("%s: %+v", base, fail)
+		}
+	}
+}
+
+func TestOnlyPublicAddresses(t *testing.T) {
+	for _, a := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.74.163.111", "0.0.0.0", "255.255.255.255", "224.0.0.1",
+		"::1", "::", "fe80::1", "fc00::1", "fd7a:115c:a1e0::53", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "64:ff9b::7f00:1", "2002:7f00:1::", "ff02::1", "fd00:ec2::254"} {
+		if publicOnly(netip.AddrPortFrom(netip.MustParseAddr(a), 443)) == nil {
+			t.Errorf("%s was allowed", a)
+		}
+	}
+	for _, a := range []string{"1.1.1.1", "142.251.32.27", "2606:4700:4700::1111"} {
+		if err := publicOnly(netip.AddrPortFrom(netip.MustParseAddr(a), 443)); err != nil {
+			t.Errorf("%s was refused", a)
+		}
+	}
+	if publicOnly(netip.MustParseAddrPort("1.1.1.1:22")) == nil {
+		t.Error("port 22 was allowed")
+	}
+}
+
+func TestFetch(t *testing.T) {
+	png := "\x89PNG\r\n\x1a\n0000"
+	inside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("reached the private server") }))
+	defer inside.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			_, _ = io.WriteString(w, png)
+		case "/big":
+			_, _ = io.WriteString(w, png+strings.Repeat("x", 2000))
+		case "/page":
+			_, _ = io.WriteString(w, "<html><script>")
+		case "/inside":
+			http.Redirect(w, r, inside.URL, 302)
+		case "/file":
+			http.Redirect(w, r, "file:///etc/passwd", 302)
+		case "/loop":
+			http.Redirect(w, r, "/loop", 302)
+		case "/missing":
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	if _, _, err := NewFetcher().Fetch(t.Context(), srv.URL+"/ok", 1000); err != errPrivate {
+		t.Fatalf("a private address gave %v", err)
+	}
+	f := NewFetcher()
+	open := netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://"))
+	f.allow = func(a netip.AddrPort) error { // only the test server counts as public
+		if a == open {
+			return nil
+		}
+		return publicOnly(a)
+	}
+	if kind, data, err := f.Fetch(t.Context(), srv.URL+"/ok", 1000); err != nil || kind != "image/png" || string(data) != png {
+		t.Fatalf("%s %v", kind, err)
+	}
+	for _, p := range []string{"/big", "/page", "/inside", "/file", "/loop", "/missing", "/empty"} {
+		if _, _, err := f.Fetch(t.Context(), srv.URL+p, 1000); err == nil {
+			t.Errorf("%s was accepted", p)
+		} else if strings.Contains(err.Error(), "127.0.0.1") {
+			t.Errorf("%s: the message gives away an address: %v", p, err)
+		}
+	}
+	for _, u := range []string{"file:///etc/passwd", "gopher://x", "http://a:b@example.com", "::"} {
+		if _, _, err := f.Fetch(t.Context(), u, 1000); err == nil {
+			t.Errorf("%s was accepted", u)
+		}
+	}
+}
+
+func TestLearn(t *testing.T) {
+	bad := func(param, code, msg string) *dialect.APIError {
+		return &dialect.APIError{Class: dialect.BadRequest, Param: param, Code: code, Message: msg}
+	}
+	for _, x := range []struct {
+		err  *dialect.APIError
+		want []string
+	}{
+		{bad("temperature", "unsupported_parameter", "Unsupported parameter: 'temperature' is not supported with this model."), []string{"temperature"}},
+		{bad("", "", "`top_k` is deprecated for this model."), []string{"top_k"}},
+		{bad("reasoning.effort", "unsupported_value", "Unsupported value: 'xhigh'"), []string{"reasoning.effort.xhigh"}},
+		{bad("", "", "`temperature` and `top_p` cannot both be specified for this model."), []string{"temperature+top_p"}},
+		{bad("", "", `"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive"`), []string{"thinking.enabled"}},
+		{bad("", "", "adaptive thinking is not supported on this model"), []string{"thinking.adaptive"}},
+		{bad("messages", "", "messages.3: tool_use ids must be unique"), nil},
+		{bad("model", "unsupported_value", "The model is not supported"), nil},
+		{bad("temperature", "", "temperature must be between 0 and 2"), nil},
+	} {
+		if got := Learn(dialect.Responses, x.err, "xhigh"); !reflect.DeepEqual(got, x.want) {
+			t.Errorf("%s: got %v, want %v", x.err.Message, got, x.want)
+		}
+	}
+}
+
+func TestDetect(t *testing.T) {
+	fake := fakellm.New(fakellm.Options{Key: "k"})
+	mux := http.NewServeMux()
+	mux.Handle("/v1/", fake)
+	mux.HandleFunc("/props", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"default_generation_settings":{"n_ctx":8192},"modalities":{"vision":true},"model_ftype":"Q8_0"}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, base := range []string{srv.URL, srv.URL + "/v1/", srv.URL + "/v1/chat/completions", strings.TrimPrefix(srv.URL, "http://")} {
+		d, err := client("").Detect(t.Context(), base, "k")
+		if err != nil {
+			t.Fatalf("%s: %v", base, err)
+		}
+		if d.Kind != "llamacpp" || d.BaseURL != srv.URL+"/v1" || d.Auth != "bearer" || len(d.Formats) != 3 || len(d.Models) != 2 {
+			t.Fatalf("%s: %+v", base, d)
+		}
+	}
+	if _, err := client("").Detect(t.Context(), srv.URL, "wrong"); err != errKey {
+		t.Fatalf("a wrong key gave %v", err)
+	}
+	if n := len(fake.Requests()); n != 0 {
+		t.Fatalf("detection used %d model calls", n)
+	}
+}
+
+func TestClaudeCapabilities(t *testing.T) {
+	yes, no := map[string]any{"supported": true}, map[string]any{"supported": false}
+	f := listed{ID: "claude-x", MaxInputTokens: 1000000, MaxTokens: 128000, Capabilities: map[string]any{
+		"image_input": yes, "pdf_input": yes, "structured_outputs": yes,
+		"effort":   map[string]any{"supported": true, "low": yes, "medium": yes, "high": yes, "max": yes, "xhigh": no},
+		"thinking": map[string]any{"supported": true, "types": map[string]any{"adaptive": yes, "enabled": no, "disabled": no}},
+	}}.found("anthropic")
+	if n, _ := f.Reported.Int("max_output_tokens"); n != 128000 {
+		t.Fatalf("%+v", f.Reported)
+	}
+	if on, _ := f.Reported.Bool("reasoning_always_on"); !on || !slices.Equal(f.Rejects, []string{"output_config.effort.xhigh", "thinking.enabled", "thinking.disabled"}) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestProbe(t *testing.T) {
+	fake := fakellm.New(fakellm.Options{})
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	e := &store.Endpoint{BaseURL: srv.URL + "/v1", Auth: "none", Formats: []dialect.Format{dialect.Chat}}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	s, tests, fail := client("").Probe(ctx, e, &store.Member{Model: "tool"})
+	if fail != nil || len(tests) != 6 {
+		t.Fatalf("%v %v", fail, tests)
+	}
+	if v, ok := s.Bool("tools"); !ok || !v {
+		t.Fatalf("%+v", tests)
+	}
+	if _, known := s["parallel_tool_calls"]; known {
+		t.Fatal("one call proved nothing about several")
+	}
+	if _, _, fail := client("").Probe(ctx, e, &store.Member{Model: "auth"}); fail == nil || fail.Class != dialect.Auth {
+		t.Fatalf("%v", fail)
+	}
+}
+
+func TestFacts(t *testing.T) {
+	d := &caps.Directory{Providers: map[string]map[string]caps.Set{"openai": {"gpt": {}}}}
+	d.Providers["openai"]["gpt"].Put("sampling", false, caps.Catalog)
+	d.Providers["openai"]["gpt"].Put("tools", true, caps.Catalog)
+	s := Facts(d, "openai", "gpt")
+	if l, _ := s.List("settings"); slices.Contains(l, "temperature") || !slices.Contains(l, "seed") {
+		t.Fatalf("%v", l)
+	}
+	if v, _ := s.Bool("parallel_tool_calls"); !v {
+		t.Fatal("missing a known fact")
+	}
+}

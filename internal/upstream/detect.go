@@ -1,0 +1,481 @@
+package upstream
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/13600k/derby-2/internal/caps"
+	"github.com/13600k/derby-2/internal/dialect"
+	"github.com/13600k/derby-2/internal/store"
+)
+
+// Found is a model an endpoint offers.
+type Found struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Reported caps.Set `json:"reported"`
+	Rejects  []string `json:"rejects"`
+}
+
+type Detected struct {
+	Kind    string           `json:"kind"`
+	BaseURL string           `json:"base_url"`
+	Auth    string           `json:"auth"`
+	Formats []dialect.Format `json:"formats"`
+	Models  []Found          `json:"models"`
+}
+
+// normalise accepts what people paste: a bare host, or a full request address.
+func normalise(base string) (string, error) {
+	base = strings.TrimSpace(base)
+	if !strings.Contains(base, "://") {
+		host, _, _ := strings.Cut(base, "/")
+		name := host
+		if i := strings.LastIndexByte(host, ':'); i > 0 {
+			name = host[:i]
+		}
+		scheme := "https://"
+		if _, err := netip.ParseAddr(strings.Trim(name, "[]")); err == nil || !strings.Contains(name, ".") {
+			scheme = "http://"
+		}
+		base = scheme + base
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", errors.New("that is not a web address")
+	}
+	if u.User != nil {
+		return "", errors.New("leave the user name out of the address and enter the key separately")
+	}
+	u.RawQuery, u.Fragment = "", ""
+	p := strings.TrimRight(u.Path, "/")
+	for _, end := range []string{"/chat/completions", "/responses", "/messages", "/models", "/completions"} {
+		p = strings.TrimSuffix(p, end)
+	}
+	u.Path = strings.TrimRight(p, "/")
+	return u.String(), nil
+}
+
+// Detect works out what is running at an address. It costs no tokens.
+func (c *Client) Detect(ctx context.Context, base, secret string) (*Detected, error) {
+	base, err := normalise(base)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if k := kindForHost(base); k != nil {
+		d := &Detected{Kind: k.ID, BaseURL: k.BaseURL, Auth: k.Auth, Formats: k.Formats}
+		d.Models, err = c.Models(ctx, &store.Endpoint{Kind: k.ID, BaseURL: d.BaseURL, Auth: d.Auth, Formats: d.Formats}, secret)
+		return d, err
+	}
+
+	auth := []string{"none"}
+	if secret != "" {
+		auth = []string{"bearer", "x-api-key"}
+	}
+	bases := []string{base}
+	if last := base[strings.LastIndexByte(base, '/')+1:]; len(last) < 2 || last[0] != 'v' || last[1] < '0' || last[1] > '9' {
+		bases = []string{base + "/v1", base}
+	}
+	var first error
+	for _, b := range bases {
+		for _, a := range auth {
+			e := &store.Endpoint{Kind: "custom", BaseURL: b, Auth: a}
+			if a == "x-api-key" {
+				e.Formats = []dialect.Format{messages}
+			}
+			found, err := c.Models(ctx, e, secret)
+			if err != nil {
+				if first == nil || errors.Is(err, errKey) {
+					first = err
+				}
+				continue
+			}
+			d := &Detected{BaseURL: b, Auth: a, Models: found}
+			d.Kind = c.program(ctx, e, secret)
+			if d.Formats = c.served(ctx, e, secret); len(d.Formats) == 0 {
+				d.Formats = KindOf(d.Kind).Formats
+			}
+			if k := KindOf(d.Kind); k.Own { // read again, now that the program is known
+				e.Kind = d.Kind
+				if again, err := c.Models(ctx, e, secret); err == nil {
+					d.Models = again
+				}
+			}
+			return d, nil
+		}
+	}
+	return nil, first
+}
+
+var errKey = errors.New("the key was not accepted")
+
+// program recognises self-hosted servers by paths only they have.
+func (c *Client) program(ctx context.Context, e *store.Endpoint, secret string) string {
+	root := strings.TrimSuffix(e.BaseURL, "/v1")
+	tests := []struct{ kind, path, field string }{
+		{"llamacpp", "/props", "default_generation_settings"}, {"ollama", "/api/version", "version"}, {"lmstudio", "/api/v0/models", "data"},
+		{"sglang", "/get_model_info", "model_path"}, {"vllm", "/version", "version"},
+	}
+	hit := make([]bool, len(tests))
+	var wg sync.WaitGroup
+	for i, t := range tests {
+		wg.Go(func() {
+			status, _, body, err := c.get(ctx, e, secret, root+t.path)
+			var v map[string]any
+			hit[i] = err == nil && status == 200 && json.Unmarshal(body, &v) == nil && v[t.field] != nil
+		})
+	}
+	wg.Wait()
+	if i := slices.Index(hit, true); i >= 0 {
+		return tests[i].kind
+	}
+	return "custom"
+}
+
+// served finds the APIs an endpoint offers by sending each an empty request:
+// a path that exists complains about the request, one that doesn't answers 404.
+func (c *Client) served(ctx context.Context, e *store.Endpoint, secret string) []dialect.Format {
+	all := []dialect.Format{chat, responses, messages}
+	ok := make([]bool, len(all))
+	var wg sync.WaitGroup
+	for i, f := range all {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, "POST", e.BaseURL+path(f, ""), strings.NewReader("{}"))
+			if err != nil {
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			c.sign(req, e, f, secret)
+			res, err := c.http.Do(req)
+			if err != nil {
+				return
+			}
+			res.Body.Close()
+			ok[i] = res.StatusCode == 400 || res.StatusCode == 422 || res.StatusCode == 200 || res.StatusCode == 500
+		})
+	}
+	wg.Wait()
+	var out []dialect.Format
+	for i, f := range all {
+		if ok[i] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+type listed struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+
+	// Context sizes go by many names.
+	ContextLength    int `json:"context_length"`
+	ContextWindow    int `json:"context_window"`
+	MaxModelLen      int `json:"max_model_len"`
+	MaxContextLength int `json:"max_context_length"`
+	MaxInputTokens   int `json:"max_input_tokens"`
+	InputTokenLimit  int `json:"inputTokenLimit"`
+
+	MaxTokens        int   `json:"max_tokens"`
+	OutputTokenLimit int   `json:"outputTokenLimit"`
+	Thinking         *bool `json:"thinking"`
+
+	Methods      []string `json:"supportedGenerationMethods"`
+	Architecture *struct {
+		Input  []string `json:"input_modalities"`
+		Output []string `json:"output_modalities"`
+	} `json:"architecture"`
+	TopProvider *struct {
+		Context int `json:"context_length"`
+		Output  int `json:"max_completion_tokens"`
+	} `json:"top_provider"`
+	Parameters []string       `json:"supported_parameters"`
+	Pricing    map[string]any `json:"pricing"`
+	Quant      string         `json:"quantization"`
+	Meta       *struct {
+		Context int    `json:"n_ctx"`
+		FType   string `json:"ftype"`
+	} `json:"meta"`
+	Capabilities map[string]any `json:"capabilities"`
+}
+
+// Models lists what an endpoint offers and what it says about each model.
+func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) ([]Found, error) {
+	addr := strings.TrimRight(e.BaseURL, "/") + "/models"
+	switch e.Kind {
+	case "anthropic":
+		addr += "?limit=1000"
+	case "gemini":
+		addr += "?pageSize=1000"
+	}
+	status, _, body, err := c.get(ctx, e, secret, addr)
+	if err != nil {
+		var a *dialect.APIError
+		if errors.As(err, &a) {
+			return nil, errors.New(strings.TrimSuffix(a.Message, "."))
+		}
+		return nil, err
+	}
+	switch {
+	case status == 401 || status == 403 || status == 400 && strings.Contains(string(body), "API_KEY_INVALID"):
+		return nil, errKey
+	case status != 200:
+		return nil, fmt.Errorf("asking for its models gave status %d", status)
+	}
+	var list struct {
+		Data   []listed `json:"data"`
+		Models []listed `json:"models"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		var bare []listed // Together answers with a plain list
+		if json.Unmarshal(body, &bare) != nil {
+			return nil, errors.New("its list of models could not be read")
+		}
+		list.Data = bare
+	}
+	if e.Kind == "gemini" || len(list.Data) == 0 {
+		list.Data = list.Models
+	}
+	out := []Found{}
+	for _, l := range list.Data {
+		if e.Kind == "gemini" && !slices.Contains(l.Methods, "generateContent") {
+			continue
+		}
+		f := l.found(e.Kind)
+		if f.ID != "" {
+			out = append(out, f)
+		}
+	}
+	if e.Kind == "llamacpp" && len(out) == 1 {
+		c.llamaProps(ctx, e, secret, out[0].Reported)
+	}
+	slices.SortFunc(out, func(a, b Found) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+func (l listed) found(kind string) Found {
+	s := caps.Set{}
+	f := Found{ID: strings.TrimPrefix(l.ID, "models/"), Name: l.DisplayName, Reported: s}
+	if f.ID == "" {
+		f.ID = strings.TrimPrefix(l.Name, "models/")
+	}
+	if f.Name == "" {
+		f.Name = l.Name
+	}
+	put := func(key string, v any) { s.Put(key, v, caps.Reported) }
+	for _, n := range []int{l.ContextLength, l.ContextWindow, l.MaxModelLen, l.MaxContextLength, l.MaxInputTokens, l.InputTokenLimit} {
+		if n > 0 {
+			put("context_window", n)
+			break
+		}
+	}
+	put("max_output_tokens", l.OutputTokenLimit)
+	if a := l.Architecture; a != nil {
+		in := append([]string(nil), a.Input...)
+		for i, v := range in {
+			if v == "file" {
+				in[i] = "pdf"
+			}
+		}
+		if len(in) > 0 {
+			put("input_modalities", in)
+		}
+		if len(a.Output) > 0 {
+			put("output_modalities", a.Output)
+		}
+	}
+	if t := l.TopProvider; t != nil {
+		put("context_window", t.Context)
+		put("max_output_tokens", t.Output)
+	}
+	if l.Meta != nil {
+		put("context_window", l.Meta.Context)
+		put("quantization", l.Meta.FType)
+	}
+	put("quantization", l.Quant)
+	if l.Thinking != nil {
+		put("reasoning", *l.Thinking)
+	}
+	if len(l.Parameters) > 0 {
+		has := func(n string) bool { return slices.Contains(l.Parameters, n) }
+		put("tools", has("tools"))
+		put("forced_tool_choice", has("tool_choice"))
+		put("structured_output", has("structured_outputs"))
+		put("json_mode", has("response_format"))
+		put("reasoning", has("reasoning"))
+		put("sampling", has("temperature"))
+		put("settings", l.Parameters)
+	}
+	if kind == "openrouter" {
+		for field, key := range map[string]string{"prompt": "price_input", "completion": "price_output", "input_cache_read": "price_cache_read", "input_cache_write": "price_cache_write"} {
+			if t, ok := l.Pricing[field].(string); ok {
+				if v, err := strconv.ParseFloat(t, 64); err == nil {
+					put(key, float64(int64(v*1e12+0.5))/1e6)
+				}
+			}
+		}
+		_, cached := l.Pricing["input_cache_read"]
+		put("prompt_cache", cached)
+	}
+	if kind == "anthropic" {
+		put("max_output_tokens", l.MaxTokens)
+		f.Rejects = claude(l.Capabilities, put)
+	}
+	return f
+}
+
+// claude reads the capability tree of Anthropic's model list. It returns the
+// thinking settings the model refuses.
+func claude(tree map[string]any, put func(string, any)) (rejects []string) {
+	at := func(path ...string) (yes, known bool) {
+		var v any = tree
+		for _, p := range append(path, "supported") {
+			o, ok := v.(map[string]any)
+			if !ok {
+				return false, false
+			}
+			v = o[p]
+		}
+		yes, known = v.(bool)
+		return yes, known
+	}
+	if len(tree) == 0 {
+		return nil
+	}
+	in := []string{"text"}
+	if yes, _ := at("image_input"); yes {
+		in = append(in, "image")
+	}
+	if yes, _ := at("pdf_input"); yes {
+		in = append(in, "pdf")
+	}
+	put("input_modalities", in)
+	put("output_modalities", []string{"text"})
+	if yes, ok := at("structured_outputs"); ok {
+		put("structured_output", yes)
+		put("strict_tools", yes)
+		if !yes {
+			rejects = append(rejects, "output_config.format", "tools.strict")
+		}
+	}
+	if yes, ok := at("thinking"); ok {
+		put("reasoning", yes)
+	}
+	levels := []string{}
+	for _, l := range caps.Efforts {
+		if yes, ok := at("effort", l); yes {
+			levels = append(levels, l)
+		} else if ok {
+			rejects = append(rejects, "output_config.effort."+l)
+		}
+	}
+	if yes, ok := at("effort"); ok {
+		put("reasoning_efforts", levels)
+		if !yes {
+			rejects = append(rejects, "output_config.effort")
+		}
+	}
+	for _, t := range []string{"adaptive", "enabled", "disabled"} {
+		if yes, ok := at("thinking", "types", t); ok && !yes {
+			rejects = append(rejects, "thinking."+t)
+			if t == "disabled" {
+				put("reasoning_always_on", true)
+			}
+		}
+	}
+	return rejects
+}
+
+// llamaProps reads what llama.cpp says about its one loaded model.
+func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret string, s caps.Set) {
+	status, _, body, err := c.get(ctx, e, secret, strings.TrimSuffix(e.BaseURL, "/v1")+"/props")
+	var p struct {
+		Settings struct {
+			Context int `json:"n_ctx"`
+		} `json:"default_generation_settings"`
+		FType      string          `json:"model_ftype"`
+		Modalities map[string]bool `json:"modalities"`
+		Template   map[string]bool `json:"chat_template_caps"`
+	}
+	if err != nil || status != 200 || json.Unmarshal(body, &p) != nil {
+		return
+	}
+	s.Put("context_window", p.Settings.Context, caps.Reported)
+	s.Put("quantization", p.FType, caps.Reported)
+	in := []string{"text"}
+	for from, to := range map[string]string{"vision": "image", "audio": "audio", "video": "video"} {
+		if p.Modalities[from] {
+			in = append(in, to)
+		}
+	}
+	s.Put("input_modalities", in, caps.Reported)
+	for from, to := range map[string]string{"supports_tools": "tools", "supports_parallel_tool_calls": "parallel_tool_calls"} {
+		if v, ok := p.Template[from]; ok {
+			s.Put(to, v, caps.Reported)
+		}
+	}
+}
+
+// Facts is what the public list and the provider's own API documentation say
+// about a model, before anything was tested.
+func Facts(d *caps.Directory, kind, model string) caps.Set {
+	k := KindOf(kind)
+	s := caps.Overlay(d.Find(k.Directory, model))
+	put := func(key string, v any) {
+		if _, ok := s[key]; !ok {
+			s.Put(key, v, caps.Catalog)
+		}
+	}
+	all := []string{"temperature", "top_p", "top_k", "stop", "seed", "frequency_penalty", "presence_penalty"}
+	settings := []string(nil)
+	switch {
+	case kind == "openai":
+		settings = []string{"temperature", "top_p", "stop", "seed", "frequency_penalty", "presence_penalty", "verbosity"}
+		put("cache_min_tokens", 1024)
+		put("json_mode", true)
+		put("strict_tools", true)
+	case kind == "anthropic":
+		settings = []string{"temperature", "top_p", "top_k", "stop"}
+	case kind == "gemini":
+		settings = all
+		put("json_mode", true)
+	case k.Own:
+		settings = all
+		put("prompt_cache", true)
+		put("output_modalities", []string{"text"})
+		for _, p := range []string{"price_input", "price_output"} {
+			put(p, 0)
+		}
+	}
+	if kind == "openai" || kind == "anthropic" || kind == "gemini" {
+		put("prompt_cache", true)
+		put("cache_ttl_seconds", int(k.CacheTTL/time.Second))
+		if yes, _ := s.Bool("tools"); yes {
+			put("parallel_tool_calls", true)
+			put("forced_tool_choice", true)
+		}
+	}
+	if yes, ok := s.Bool("sampling"); ok && !yes {
+		settings = slices.DeleteFunc(settings, func(n string) bool { return n == "temperature" || n == "top_p" || n == "top_k" })
+	}
+	if settings != nil {
+		put("settings", settings)
+	}
+	return s
+}

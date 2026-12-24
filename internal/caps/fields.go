@@ -61,6 +61,7 @@ var Fields = []Field{
 	{"prompt_cache", "Prompt caching", "Caching", Bool, All, nil},
 	{"cache_ttl_seconds", "Cache lifetime (seconds)", "Caching", Int, Smallest, nil},
 	{"cache_min_tokens", "Shortest cacheable prompt", "Caching", Int, Largest, nil},
+	{"sampling", "Temperature and top_p", "Settings", Bool, All, nil},
 	{"settings", "Accepted settings", "Settings", List, Common, []string{"temperature", "top_p", "top_k", "stop", "seed", "frequency_penalty", "presence_penalty", "verbosity"}},
 	{"price_input", "Input, $ per million tokens", "Price", Num, Range, nil},
 	{"price_output", "Output, $ per million tokens", "Price", Num, Range, nil},
