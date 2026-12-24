@@ -38,15 +38,20 @@ func (e *Engine) Count(ctx context.Context, j *Job) int {
 		}
 		break
 	}
-	per := 3.5 // on the safe side, so agents compact early rather than late
-	e.State.mu.Lock()
-	for _, c := range all {
-		if h := e.State.health[target(c.e, c.m)]; h != nil && h.Chars > 0 {
-			per = min(per, h.Chars)
+	per := e.State.charsPerToken(3.5, all...) // on the safe side, so agents compact early rather than late
+	return int(float64(chars(j.Request))/per) + 1
+}
+
+// charsPerToken is the lowest ratio seen at these members, and at most usual.
+func (s *State) charsPerToken(usual float64, of ...*candidate) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range of {
+		if h := s.health[target(c.e, c.m)]; h != nil && h.Chars > 0 {
+			usual = min(usual, h.Chars)
 		}
 	}
-	e.State.mu.Unlock()
-	return int(float64(chars(j.Request))/per) + 1
+	return usual
 }
 
 // free returns nil when a member is not resting.

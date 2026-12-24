@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
+    "@openai/codex": "0.180.0",
+    "openai": "7.82.1"
+  }
+}

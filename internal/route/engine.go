@@ -97,10 +97,13 @@ type Result struct {
 	Attempts []Attempt
 	Info     Info
 	// Raw means Err.Raw is written in the agent's own format.
-	Raw    bool
-	Cost   float64
-	First  time.Duration // from the request's arrival to its first output
-	Waited time.Duration // spent holding for a member
+	Raw  bool
+	Cost float64 // of every attempt
+	// Estimated means a reply ended early and its tokens were counted from the
+	// text, because members send their own count last.
+	Estimated bool
+	First     time.Duration // from the request's arrival to its first output
+	Waited    time.Duration // spent holding for a member
 }
 
 const (
@@ -296,16 +299,18 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 		}
 		w.res.Attempts = append(w.res.Attempts, a)
 		if gone {
-			w.res.Reply, w.res.Cost = x.col.Finish(), cost(c.caps, x.col.Usage)
+			x.partial()
 			return nil, true
 		}
 		if fail == nil {
 			w.res.Reply, w.res.Info = x.col.Finish(), w.info
-			w.res.Cost = cost(c.caps, w.res.Reply.Usage)
+			w.res.Cost += cost(c.caps, w.res.Reply.Usage)
+			w.res.Estimated = false
 			w.res.First = start.Sub(began) + x.first
 			e.State.Succeed(c.e, c.m, Outcome{Started: clock, First: x.first, Total: time.Since(start), Usage: w.res.Reply.Usage, Chars: j.chars})
 			return nil, false
 		}
+		x.partial()
 		if fail.Class.FailOver() {
 			e.State.Fail(c.e, c.m, fail, clock)
 		}
@@ -555,6 +560,23 @@ func read(ctx context.Context, body io.ReadCloser, out chan<- chunk) {
 func unreadable(endpoint string, v any) *dialect.APIError {
 	slog.Error("a member's reply could not be handled; this is a fault in the router", "endpoint", endpoint, "panic", v, "stack", string(debug.Stack()))
 	return &dialect.APIError{Class: dialect.Server, Status: 502, Type: "api_error", Message: "The member sent a reply that the router could not read."}
+}
+
+// partial records a reply that ended early. Without it, an agent that keeps
+// hanging up would never reach its limits.
+func (x *exchange) partial() {
+	r, res := x.col.Finish(), x.w.res
+	if x.first > 0 {
+		per := x.e.State.charsPerToken(4, x.c)
+		if r.Usage.Prompt() == 0 {
+			r.Usage.Input = int(float64(chars(x.j.Request))/per) + 1
+		}
+		r.Usage.Output = max(r.Usage.Output, int(float64(chars(&dialect.Request{System: r.Blocks}))/per)+1)
+		res.Reply, res.Estimated = r, true
+	} else if res.Reply == nil {
+		res.Reply = r
+	}
+	res.Cost += cost(x.c.caps, r.Usage)
 }
 
 func (x *exchange) broken(msg string) *dialect.APIError {

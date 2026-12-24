@@ -209,6 +209,9 @@ func (s *Server) note(rec *obs.Record, k *store.APIKey, res *route.Result) {
 	u := res.Reply.Usage
 	rec.Input, rec.CacheRead, rec.CacheWrite, rec.Output, rec.Reasoning = u.Input, u.CacheRead, u.CacheWrite, u.Output, u.Reasoning
 	rec.Stop = string(res.Reply.Stop.Reason)
+	if res.Estimated {
+		rec.Flags = append(rec.Flags, "estimated")
+	}
 	if res.Reply.Stop.Reason == dialect.StopRefusal && !slices.Contains(rec.Flags, "refusal") {
 		rec.Flags = append(rec.Flags, "refusal")
 	}

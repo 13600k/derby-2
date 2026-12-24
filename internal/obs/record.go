@@ -41,7 +41,7 @@ type Record struct {
 	Reasoning  int       `json:"reasoning"`
 	Cost       float64   `json:"cost"`
 	Tries      int       `json:"tries"`
-	Flags      []string  `json:"flags"` // loop, refusal, prompt
+	Flags      []string  `json:"flags"` // loop, refusal, prompt, estimated
 	Detail     Detail    `json:"detail"`
 
 	Prompt []byte `json:"-"` // only when the key has prompt logging on

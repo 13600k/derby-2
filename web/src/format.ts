@@ -30,7 +30,7 @@ export const reasons: Record<string, string> = {
   rate_limit: 'Rate limited', quota: 'Credit or quota used up', overloaded: 'Overloaded', auth: 'Key rejected', not_found: 'Model not found',
   unreachable: 'Can’t be reached', no_first_token: 'Too slow to start', stalled: 'Stopped midway', server_error: 'Server error',
   too_long: 'Conversation too long', policy: 'Refused by the provider', reasoning_rejected: 'Earlier reasoning refused',
-  bad_request: 'Request not accepted', all_resting: 'No member available', denied: 'API key refused', limited: 'Key limit reached',
+  bad_request: 'Request not accepted', all_resting: 'No member available', denied: 'Agent’s key no longer valid', limited: 'Key limit reached',
   loop: 'Stopped, going in circles', agent_left: 'Agent hung up',
 };
 export const reason = (c: string) => reasons[c] ?? c;

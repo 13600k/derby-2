@@ -24,6 +24,8 @@ export function Cost({ cost, members }: { cost: number; members: string[] }) {
   return cost || free ? <>{money(cost)}</> : <span className="faint">unknown</span>;
 }
 const who = (r: Request) => (r.client || 'Unknown client') + (r.parent || r.agent ? ', subagent' : '');
+/** Members send their own count last, so a reply that broke off has only an estimate. */
+const about = (r: Request) => (r.flags.includes('estimated') ? 'about ' : '');
 const inputOf = (r: { input: number; cache_read: number; cache_write?: number }) => r.input + r.cache_read + (r.cache_write ?? 0);
 
 export function RequestTable({ list, without }: { list: Request[]; without?: 'model' }) {
@@ -41,8 +43,8 @@ export function RequestTable({ list, without }: { list: Request[]; without?: 'mo
             <td className="wide">{who(r)}</td>
             <td className="r wide">{ms(r.first_token_ms)}</td>
             <td className="r wide">{ms(r.duration_ms)}</td>
-            <td className="r wide">{compact(inputOf(r))}{r.cache_read > 0 && <span className="sub">{percent(r.cache_read / inputOf(r))} cached</span>}</td>
-            <td className="r wide">{compact(r.output)}</td>
+            <td className="r wide">{about(r)}{compact(inputOf(r))}{r.cache_read > 0 && <span className="sub">{percent(r.cache_read / inputOf(r))} cached</span>}</td>
+            <td className="r wide">{about(r)}{compact(r.output)}</td>
             <td className="r wide"><Cost cost={r.cost} members={r.member ? [r.member] : []} /></td>
           </tr>
         ))}</tbody>
@@ -77,8 +79,8 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
             <div><dt>API key</dt><dd>{state.keys.find((k) => k.id === r.key_id)?.name ?? 'Deleted key'}</dd></div>
             <div><dt>Client</dt><dd>{who(r)}</dd></div>
             {r.session && <div><dt>Conversation</dt><dd><A to={`/traffic?session=${enc(r.session)}`} onClick={onClose}>See all its requests</A></dd></div>}
-            <div><dt>Tokens in</dt><dd>{num(inputOf(r))}{r.cache_read > 0 && `, ${num(r.cache_read)} from cache`}{r.cache_write > 0 && `, ${num(r.cache_write)} written to it`}</dd></div>
-            <div><dt>Tokens out</dt><dd>{num(r.output)}{r.reasoning > 0 && `, ${num(r.reasoning)} of them reasoning`}</dd></div>
+            <div><dt>Tokens in</dt><dd>{about(r)}{num(inputOf(r))}{r.cache_read > 0 && `, ${num(r.cache_read)} from cache`}{r.cache_write > 0 && `, ${num(r.cache_write)} written to it`}</dd></div>
+            <div><dt>Tokens out</dt><dd>{about(r)}{num(r.output)}{r.reasoning > 0 && `, ${num(r.reasoning)} of them reasoning`}</dd></div>
             <div><dt>Cost</dt><dd><Cost cost={r.cost} members={r.member ? [r.member] : []} /></dd></div>
             <div><dt>Took</dt><dd>{ms(r.duration_ms)}{r.detail.waited_ms > 0 && `, of which ${ms(r.detail.waited_ms)} waiting for a member`}</dd></div>
             {r.detail.dropped.length > 0 && <div><dt>Settings left out</dt><dd className="mono">{r.detail.dropped.join(', ')}</dd></div>}

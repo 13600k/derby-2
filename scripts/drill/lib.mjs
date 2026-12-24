@@ -1,0 +1,15 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { admin, agents, address, host, secret } from './env.mjs';
+export { admin, agents, address };
+export const keys = JSON.parse(secret('keys.json'));
+const cookies = JSON.parse(secret('cookies.json'));
+export const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+export const api = async (method, path, body, headers = {}) => { const r = await fetch(admin + '/api' + path, { method, headers: { cookie, 'content-type': 'application/json', ...headers }, body: body && JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+export const ssh = async (cmd) => (await promisify(execFile)('ssh', [host, cmd], { maxBuffer: 1e8 })).stdout;
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const t0 = Date.now();
+export const check = (name, ok, detail = '') => { if (!ok) failed++; console.log(`${ok ? 'pass' : 'FAIL'} ${((Date.now() - t0) / 1000).toFixed(1).padStart(5)}s  ${name}${detail ? `  [${String(detail).replace(/\s+/g, ' ').slice(0, 260)}]` : ''}`); };
+export const attempt = async (name, fn) => { try { await fn(); } catch (e) { check(name, false, e?.stack?.slice(0, 500) ?? e); } };
+export const done = () => process.exit(failed ? 1 : 0);

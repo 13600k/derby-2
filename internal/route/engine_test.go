@@ -207,6 +207,9 @@ func TestMidwayFailures(t *testing.T) {
 					if g.state(0).State != "resting" {
 						t.Fatalf("state %+v", g.state(0))
 					}
+					if u := r.Reply; u == nil || u.Usage.Prompt() == 0 || u.Usage.Output == 0 || !r.Estimated {
+						t.Fatalf("what was sent before the break must be counted: %+v", u)
+					}
 					if again := g.send(agent, body); again.text() != "Hello from b" || len(again.Attempts) != 1 {
 						t.Fatalf("the retry went to %s", again.by())
 					}
