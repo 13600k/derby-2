@@ -73,7 +73,8 @@ func TestSmallerMemberGetsASummary(t *testing.T) {
 				}
 				got := g.bodies(1)
 				last := got[len(got)-1]
-				if len(got) < 3 || !strings.Contains(last, "question 31.") || !strings.Contains(last, "output 30.") || !strings.Contains(last, "summary_of_earlier_turns") || strings.Contains(last, "question 0.") {
+				if len(got) < 3 || !strings.Contains(last, "question 31.") || !strings.Contains(last, "output 30.") || !strings.Contains(last, "summary_of_earlier_turns") ||
+					!strings.Contains(last, "question 0.") || strings.Contains(last, "output 0.") || strings.Contains(last, "answer 0") { // of the replaced turns, only what the user said is left
 					t.Fatalf("%d calls, the last: %.600s", len(got), last)
 				}
 				if s := r.Attempts[len(r.Attempts)-1].Short; r.Info.Shortened == 0 || s == nil || s.Turns != r.Info.Shortened || s.Parts != len(got)-1 || r.Extra == 0 {

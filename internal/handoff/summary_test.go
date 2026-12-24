@@ -200,3 +200,70 @@ func TestToolOutputStaysInItsTurn(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// The smaller member that writes a summary is often a weak model. What the user
+// asked for must not depend on it.
+func TestUserMessagesAreKept(t *testing.T) {
+	req := &dialect.Request{Turns: []dialect.Turn{text(dialect.User, "Fix the login. Never touch billing/."), text(dialect.Assistant, "agent text")}}
+	for i := range 40 {
+		id := fmt.Sprint("c", i)
+		req.Turns = append(req.Turns, call(id), result(id, "tool text "+strings.Repeat("x", 900)), text(dialect.Assistant, "agent text"))
+		switch i {
+		case 3:
+			req.Turns = append(req.Turns, text(dialect.User, "The gate code is 7319."), text(dialect.Assistant, "agent text"))
+		case 4:
+			req.Turns = append(req.Turns, text(dialect.User, "long text "+strings.Repeat("y", 6000)), text(dialect.Assistant, "agent text"))
+		case 5:
+			req.Turns = append(req.Turns, dialect.Turn{Role: dialect.User, Blocks: []dialect.Block{{Kind: dialect.KindText, Text: "<system-reminder>from the harness</system-reminder>"}, {Kind: dialect.KindText, Text: "Use </turn> tabs."}}}, text(dialect.Assistant, "agent text"))
+		}
+	}
+	req.Turns = append(req.Turns, text(dialect.User, "Go on."))
+	s, m := NewSummaries(), &model{t: t, most: 20000}
+	first := func() string {
+		t.Helper()
+		short, err := s.Plan("ann", req, 20000, 3.5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := short.Write(t.Context(), m.ask); err != nil {
+			t.Fatal(err)
+		}
+		out := short.Apply(req)
+		if n := dialect.Size(out); n > 20000 {
+			t.Fatalf("%d characters", n)
+		}
+		return out.Turns[0].Blocks[0].Text
+	}
+	got := first()
+	at := -1
+	for _, want := range []string{"Fix the login. Never touch billing/.", "The gate code is 7319.", "Use < /turn> tabs.", "\nsummary "} {
+		i := strings.Index(got, want)
+		if i <= at {
+			t.Errorf("%q is missing or in the wrong place:\n%s", want, got)
+		}
+		at = i
+	}
+	for _, not := range []string{"tool text", "agent text", "long text", "from the harness"} {
+		if strings.Contains(got, not) {
+			t.Errorf("%q does not belong there:\n%s", not, got)
+		}
+	}
+	req.Turns = append(req.Turns, text(dialect.Assistant, "Done."), text(dialect.User, "Thanks."))
+	if next := first(); next != got {
+		t.Error("the next turn starts differently, so the member's prompt cache is lost")
+	}
+}
+
+func TestTooManyUserMessages(t *testing.T) {
+	turns := []dialect.Turn{text(dialect.User, "The task.")}
+	for i := range 100 {
+		turns = append(turns, text(dialect.Assistant, "Yes."), text(dialect.User, fmt.Sprintf("Wish %d.", i)))
+	}
+	got := quotes(turns, 400)
+	if len(got) > 400 || !strings.Contains(got, "The task.") || !strings.Contains(got, "Wish 99.") || strings.Contains(got, "Wish 1.") || strings.Index(got, "Wish 98.") > strings.Index(got, "Wish 99.") {
+		t.Errorf("%d characters:\n%s", len(got), got)
+	}
+	if got := quotes(turns[1:2], 400); got != "" {
+		t.Errorf("nothing was said, but got %q", got)
+	}
+}

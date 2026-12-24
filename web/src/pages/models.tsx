@@ -103,7 +103,7 @@ const stickiness: [string, string, string][] = [
 
 const windows: [string, string, string][] = [
   ['smallest', 'The smallest', 'Every member can take what agents send. Agents shorten long conversations themselves, in time.'],
-  ['largest', 'The largest', 'When only a smaller member is available, it summarises the earlier turns first. Details can get lost, and it takes a while. Larger members always get the whole conversation.'],
+  ['largest', 'The largest', 'When only a smaller member is available, it summarises the earlier turns first, which takes a while. What the user wrote is kept as far as possible, but other details can get lost. Larger members always get the whole conversation.'],
 ];
 
 export function ModelPage({ id }: { id: string }) {
