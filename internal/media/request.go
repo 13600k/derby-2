@@ -4,6 +4,7 @@
 package media
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/json/jsontext"
@@ -514,23 +515,21 @@ func split(body []byte, boundary string) (out []part) {
 		at = len(body) - len(rest) + end + 2
 		one := rest[:end]
 		head, data, ok := bytes.Cut(one, []byte("\r\n\r\n"))
-		if !ok {
+		if !ok || bytes.Count(head, []byte("\n")) != bytes.Count(head, []byte("\r\n")) {
+			return nil // a line that ends in a bare \n is read differently by every server
+		}
+		h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(append(bytes.Clone(bytes.TrimPrefix(head, []byte("\r\n"))), "\r\n\r\n"...)))).ReadMIMEHeader()
+		if err != nil {
 			return nil
 		}
-		p := part{data: data}
-		for h := range bytes.SplitSeq(head, []byte("\r\n")) {
-			k, v, _ := strings.Cut(string(h), ":")
-			switch textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(k)) {
-			case "Content-Disposition":
-				kind, params, err := mime.ParseMediaType(v)
-				if err != nil {
-					return nil
-				}
-				if kind == "form-data" {
-					p.name, p.file = params["name"], params["filename"]
-				}
-			case "Content-Type":
-				p.kind = strings.TrimSpace(v)
+		p := part{data: data, kind: strings.TrimSpace(h.Get("Content-Type"))}
+		if v := h.Get("Content-Disposition"); v != "" {
+			kind, params, err := mime.ParseMediaType(v)
+			if err != nil {
+				return nil
+			}
+			if kind == "form-data" {
+				p.name, p.file = params["name"], params["filename"]
 			}
 		}
 		out = append(out, p)

@@ -13,6 +13,7 @@ const A = 18420, B = 18421, M = 18422, agents = `http://127.0.0.1:${A}`, admin =
 
 const model = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
   if (q.method === 'GET') { s.setHeader('content-type', 'application/json'); return s.end('{"object":"list","data":[{"id":"scripted"}]}'); }
+  if (!JSON.parse(b).messages) { s.statusCode = q.url.endsWith('/chat/completions') ? 400 : 404; return s.end('{"error":{"message":"messages is required"}}'); } // the router looks up what a server offers
   const r = JSON.parse(b), names = (r.tools ?? []).map((t) => t.function?.name), last = r.messages.at(-1), text = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
   seen.push({ path: q.url, tools: names, last: last.role });
   const send = (delta, finish_reason = null) => s.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 1, model: 'scripted', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
