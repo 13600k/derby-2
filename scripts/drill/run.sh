@@ -21,6 +21,8 @@ make -s -C ../.. build || exit 1
 round sdks.mjs images.mjs scripted.mjs
 round breakin.mjs revoke.mjs
 round kill.mjs
+round cache.mjs
+round handoff.mjs
 round keyboard.mjs
 # A small model manages this with one tool. With every tool it is too slow on a
 # CPU, or gives up; scripted.mjs covers that part.
