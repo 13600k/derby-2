@@ -33,7 +33,8 @@ llama.cpp build 13642 and whisper.cpp b5907, with small models.
 ## Global constraints
 
 - **Vectors that don't match never mix.** The first member that answers sets the reference: vectors of five test texts, kept with the logical model. A member answers only once its own vectors have been compared, at 0.98 or more for each text. There is no switch to override this. "Start over" makes a new reference and says that existing indexes have to be rebuilt.
-- A member that was unreachable is compared again before it is used, because the server may have come back with another model.
+- Every request to an own server carries one test text of the router's, and its vector has to match too. So a server that came back with another model is caught by the first request, before the agent gets a vector. Providers are compared again once a day.
+- Texts that one member has done stay done when the next member takes over, because their vectors match.
 - Links in a request (`http`, `https`, `file`) are not handed to own servers. Same rule as for prompts.
 - Nothing reaches the agent before the member's reply has proved good: whole for JSON, the first bytes for audio and event streams.
 - Image members are never tested by themselves, because a picture costs money. The next request is the test.
@@ -53,7 +54,7 @@ llama.cpp build 13642 and whisper.cpp b5907, with small models.
 
 ### Task 1: Types and capabilities (`internal/caps`, `internal/store`)
 
-`caps.Type` with `Language = ""`; `caps.Types` lists each with its name, APIs and fields. New fields: `dimensions`, `shorter_vectors`, `max_batch`, `max_documents`, `transcript_formats`, `translates`, `max_file_mb`, `voices`, `audio_formats`, `max_characters`, `image_edits`, `image_formats`, `max_images`, `price_search`, `price_minute`, `price_characters`, `price_image`. `store.LogicalModel` gets `Type` and `Reference`, `store.Member` gets `Match`, `store.Endpoint` gets `Services`.
+`caps.Type` with `Language = ""`; `caps.Types` lists each with its name, APIs and fields. New fields: `dimensions`, `shorter_vectors`, `max_batch`, `max_documents`, `transcript_formats`, `translates`, `max_file_mb`, `voices`, `audio_formats`, `max_characters`, `image_edits`, `image_formats`, `max_images`, `price_search`, `price_minute`, `price_characters`, `price_image`. `store.LogicalModel` gets `Type` and `Reference`, `store.Endpoint` gets `Services`. How alike a member's vectors are is part of its health record, because it is found out while running.
 
 - [ ] Tests: merge per type, a list without fixed options, old configs, a Claude plan can't join a model of another type.
 - [ ] Implement, commit.

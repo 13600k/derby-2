@@ -102,6 +102,7 @@ type LogicalModel struct {
 
 // Reference holds one model's vectors of the test texts.
 type Reference struct {
+	ID      string    `json:"id"`
 	From    string    `json:"from"` // the model and endpoint they came from
 	At      time.Time `json:"at"`
 	Size    int       `json:"size"`    // numbers per vector
@@ -135,13 +136,7 @@ type Member struct {
 	Reported      caps.Set       `json:"reported"`
 	Tested        caps.Set       `json:"tested"`
 	Override      caps.Set       `json:"override"`
-	// Match is how alike its vectors are to the reference, at worst. Nil means
-	// that they were not compared yet.
-	Match *float64 `json:"match"`
 }
-
-// Matches reports whether a member of an embedding model may answer.
-func (m *Member) Matches() bool { return m.Match != nil && *m.Match >= SameVectors }
 
 // Caps is everything known about the member, strongest source last.
 func (m *Member) Caps() caps.Set { return caps.Overlay(m.Catalog, m.Reported, m.Tested, m.Override) }
