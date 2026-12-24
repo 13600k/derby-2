@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,10 +52,7 @@ func TestHostileRequests(t *testing.T) {
 		Messages:  `{"model":"m","max_tokens":5,"temperature":1,"top_k":3,"stop_sequences":["x"],"metadata":{"user_id":"u"},"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":[{"type":"text","text":"a"},{"type":"image","source":{"type":"url","url":"https://x/y.png"}},{"type":"document","title":"t","source":{"type":"base64","media_type":"application/pdf","data":"AA=="}}]},{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"s"},{"type":"redacted_thinking","data":"d"},{"type":"tool_use","id":"1","name":"f","input":{"a":1}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"1","is_error":true,"content":[{"type":"text","text":"r"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}]}],"thinking":{"type":"enabled","budget_tokens":2000},"output_config":{"effort":"high","format":{"type":"json_schema","schema":{"type":"object"}}},"tool_choice":{"type":"tool","name":"f","disable_parallel_tool_use":true},"tools":[{"name":"f","description":"d","strict":true,"input_schema":{"type":"object"}},{"type":"web_search_20250305","name":"web_search"}]}`,
 		Responses: `{"model":"m","instructions":"i","max_output_tokens":5,"input":[{"role":"developer","content":"d"},{"type":"message","role":"user","content":[{"type":"input_text","text":"a"},{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_file","filename":"f.pdf","file_data":"data:application/pdf;base64,AA=="}]},{"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":"t"}],"encrypted_content":"e"},{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"o","annotations":[]},{"type":"refusal","refusal":"no"}]},{"type":"function_call","call_id":"1","name":"f","namespace":"n","arguments":"{}"},{"type":"function_call_output","call_id":"1","output":[{"type":"input_text","text":"r"}]},{"type":"custom_tool_call","call_id":"2","name":"c","input":"i"},{"type":"custom_tool_call_output","call_id":"2","output":"r"}],"tools":[{"type":"function","name":"f","strict":true,"parameters":{"type":"object"}},{"type":"custom","name":"c","format":{"type":"text"}},{"type":"namespace","name":"n","tools":[{"type":"function","name":"f"}]},{"type":"web_search"}],"tool_choice":{"type":"function","name":"f"},"text":{"verbosity":"low","format":{"type":"json_schema","name":"n","schema":{"type":"object"}}},"reasoning":{"effort":"low","summary":"auto"},"include":["reasoning.encrypted_content"],"previous_response_id":"p"}`,
 	}
-	sealer := fuzzSealer()
-	n := 0
-	try := func(body []byte) {
-		n++
+	try := func(t *testing.T, sealer *Sealer, body []byte) {
 		defer func() {
 			if v := recover(); v != nil {
 				t.Errorf("%v\nfrom %s", v, body)
@@ -81,13 +79,17 @@ func TestHostileRequests(t *testing.T) {
 		if err := json.Unmarshal([]byte(s), &v); err != nil {
 			t.Fatal(err)
 		}
-		spoil(v, func(v any) {
-			if !t.Failed() {
-				try(jsonOf(t, v))
-			}
+		t.Run(string(f), func(t *testing.T) {
+			t.Parallel()
+			sealer, n := fuzzSealer(), 0
+			spoil(v, func(v any) {
+				if n++; !t.Failed() {
+					try(t, sealer, jsonOf(t, v))
+				}
+			})
+			t.Logf("%d bodies", n)
 		})
 	}
-	t.Logf("%d bodies", n)
 }
 
 func TestHostileReplies(t *testing.T) {
@@ -119,9 +121,7 @@ func TestHostileReplies(t *testing.T) {
 			}
 		}
 	}
-	sealer, n := fuzzSealer(), 0
-	run := func(from Format, stream [][]byte) (whole string) {
-		n++
+	run := func(t *testing.T, sealer *Sealer, from Format, stream [][]byte) (whole string) {
 		defer func() {
 			if v := recover(); v != nil {
 				t.Errorf("%s: %v\nfrom %s", from, v, bytes.Join(stream, []byte("\n")))
@@ -175,28 +175,34 @@ func TestHostileReplies(t *testing.T) {
 		return whole
 	}
 	for f, good := range streams {
-		if whole := run(f, good); !strings.Contains(whole, "hello") || !strings.Contains(whole, `"f"`) {
-			t.Fatalf("%s: the starting stream must be good: %s", f, whole)
-		}
-		for i := range good {
-			with := func(mid ...[]byte) [][]byte {
-				return append(append(append([][]byte{}, good[:i]...), mid...), good[i+1:]...)
+		t.Run(string(f), func(t *testing.T) {
+			if whole := run(t, fuzzSealer(), f, good); !strings.Contains(whole, "hello") || !strings.Contains(whole, `"f"`) {
+				t.Fatalf("the starting stream must be good: %s", whole)
 			}
-			run(f, with())
-			run(f, with(good[i], good[i]))
-			if i+1 < len(good) {
-				run(f, append(append(append([][]byte{}, good[:i]...), good[i+1], good[i]), good[i+2:]...))
+			for i := range good {
+				t.Run(fmt.Sprint(i), func(t *testing.T) {
+					t.Parallel()
+					sealer, n := fuzzSealer(), 0
+					with := func(mid ...[]byte) [][]byte {
+						return slices.Concat(good[:i], mid, good[i+1:])
+					}
+					run(t, sealer, f, with())
+					run(t, sealer, f, with(good[i], good[i]))
+					if i+1 < len(good) {
+						run(t, sealer, f, slices.Concat(good[:i], [][]byte{good[i+1], good[i]}, good[i+2:]))
+					}
+					var v any
+					if json.Unmarshal(good[i], &v) != nil {
+						return
+					}
+					spoil(v, func(v any) {
+						if n++; !t.Failed() {
+							run(t, sealer, f, with(jsonOf(t, v)))
+						}
+					})
+					t.Logf("%d streams", n)
+				})
 			}
-			var v any
-			if json.Unmarshal(good[i], &v) != nil {
-				continue
-			}
-			spoil(v, func(v any) {
-				if !t.Failed() {
-					run(f, with(jsonOf(t, v)))
-				}
-			})
-		}
+		})
 	}
-	t.Logf("%d streams", n)
 }

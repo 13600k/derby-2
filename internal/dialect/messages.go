@@ -917,7 +917,7 @@ func msgErrorType(e *APIError) string {
 	case NotFound:
 		return "not_found_error"
 	case TooLong, BadRequest, Policy, BadReasoning, Loop:
-		if strings.HasSuffix(e.Type, "_error") {
+		if strings.HasSuffix(e.Type, "_error") || e.Type == msgTooLarge {
 			return e.Type
 		}
 		return "invalid_request_error"
@@ -927,9 +927,12 @@ func msgErrorType(e *APIError) string {
 	return "api_error"
 }
 
+// msgTooLarge is Anthropic's error for too many bytes, as opposed to tokens.
+const msgTooLarge = "request_too_large"
+
 func (messagesCodec) EncodeError(e *APIError) []byte {
 	msg := e.Message
-	if e.Class == TooLong && !strings.Contains(strings.ToLower(msg), "prompt is too long") {
+	if e.Class == TooLong && e.Type != msgTooLarge && !strings.Contains(strings.ToLower(msg), "prompt is too long") {
 		msg = "Prompt is too long: " + msg // agents look for this phrase before compacting
 	}
 	inner := obj{"type": msgErrorType(e), "message": msg}
