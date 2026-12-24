@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import OpenAI, { toFile } from 'openai';
 import { host } from './env.mjs';
-import { agents, api, attempt, check, done, keys, record, sleep, ssh, state, up } from './lib.mjs';
+import { agents, api, attempt, check, done, keys, record, ssh, state, up } from './lib.mjs';
 
 const box = (name) => `derby2-${name.replace(' ', '-').toLowerCase()}`;
 const want = {
@@ -34,15 +34,13 @@ s = await state();
 const member = (name) => s.models.flatMap((m) => m.members).find((m) => m.endpoint_id === endpoint(name).id);
 const rested = (...l) => Promise.all(l.map((n) => api('POST', `/endpoints/${endpoint(n).id}/clear`)));
 const kill = (...l) => ssh(`docker kill ${l.map(box).join(' ')}`);
-/** Kills a server the moment it works on something. The connection is open before, so that the kill isn't late. */
+/** Kills a server once it works on something. Its own machine watches the CPU time, so that a slow network can't make the kill late. */
 const killBusy = async (name, start) => {
-  const p = spawn('ssh', [host, `echo set; read go; docker kill ${box(name)}`], { stdio: ['pipe', 'pipe', 'inherit'] });
-  await new Promise((r) => p.stdout.once('data', r));
+  const watch = `f=/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' ${box(name)}).scope/cpu.stat; used() { awk '/^usage_usec/{print $2}' $f; }; a=$(used) || exit 1; echo set; for i in $(seq 3000); do [ $(($(used) - a)) -gt 400000 ] && break; sleep 0.02; done; docker kill ${box(name)}`;
+  const p = spawn('ssh', [host, watch], { stdio: ['ignore', 'pipe', 'inherit'] }), closed = new Promise((r) => p.once('close', r));
+  await Promise.race([new Promise((r) => p.stdout.once('data', r)), closed]);
   const running = start().then((x) => x, (e) => e);
-  for (let i = 0; i < 400 && !(await state()).status[member(name).id].active; i++) await sleep(10);
-  await sleep(400);
-  p.stdin.end('go\n');
-  await new Promise((r) => p.once('close', r));
+  await closed;
   return running;
 };
 /** What the log says about each member that was tried. */

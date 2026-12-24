@@ -16,8 +16,10 @@ transcription (2).
 | All APIs through the OpenAI SDK | They work, with streaming, subtitles and translation |
 | Making and editing a picture | Both work, 4 to 6 s each. This used a temporary stable-diffusion.cpp, which is removed again |
 
-All 112 checks in the drills pass, including those of the earlier stages. All Go
-tests pass with the race detector, and 13 of 13 browser tests pass. `govulncheck` and
+All 112 checks in the drills pass, including those of the earlier stages, but not all
+in one run. Two older drills had to be corrected and were repeated on their own. After
+the last fix (point 1 below), only the 25 checks for these APIs ran again. All Go tests
+pass with the race detector, and 13 of 13 browser tests pass. `govulncheck` and
 `npm audit` found no known vulnerabilities.
 
 ## What the tests turned up
@@ -32,7 +34,8 @@ tests pass with the race detector, and 13 of 13 browser tests pass. `govulncheck
 3. **Errors didn't say what would work.** An agent that asks for MP3 where there is
    only WAV is now told which formats there are.
 4. **Two drills proved nothing at first.** The servers had finished before they were
-   killed. The drill now waits until they are busy, and checks the log.
+   killed. The drill now watches their CPU time on hightide itself, kills them while
+   they work, and checks the log.
 
 ## Not tested, or only in part
 
