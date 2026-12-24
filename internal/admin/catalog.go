@@ -1,0 +1,183 @@
+package admin
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"reflect"
+	"sync/atomic"
+	"time"
+
+	"github.com/13600k/derby-2/internal/caps"
+	"github.com/13600k/derby-2/internal/store"
+	"github.com/13600k/derby-2/internal/upstream"
+)
+
+const directoryURL = "https://models.dev/api.json"
+
+// Catalog keeps model facts fresh: the public models.dev list, and what each
+// endpoint says about its own models.
+type Catalog struct {
+	Store  *store.Store
+	Client *upstream.Client
+	URL    string
+	dir    atomic.Pointer[caps.Directory]
+}
+
+type savedDirectory struct {
+	At  time.Time       `json:"at"`
+	Dir *caps.Directory `json:"dir"`
+}
+
+func (c *Catalog) load() (at time.Time) {
+	var s savedDirectory
+	if err := c.Store.LoadState("directory", &s); err != nil {
+		slog.Warn("the saved list of public models could not be read", "error", err)
+	}
+	if s.Dir != nil {
+		c.dir.Store(s.Dir)
+	}
+	return s.At
+}
+
+// Fetch downloads the public list. It sends nothing about this router.
+func (c *Catalog) Fetch(ctx context.Context) error {
+	addr := c.URL
+	if addr == "" {
+		addr = directoryURL
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
+	if err != nil {
+		return err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return fmt.Errorf("models.dev answered with status %d", res.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 64<<20))
+	if err != nil {
+		return err
+	}
+	all, err := caps.ParseDirectory(body)
+	if err != nil {
+		return err
+	}
+	d := &caps.Directory{Providers: map[string]map[string]caps.Set{}}
+	for _, k := range upstream.Kinds { // keep only what can be used
+		if p := all.Providers[k.Directory]; k.Directory != "" && len(p) > 0 {
+			d.Providers[k.Directory] = p
+		}
+	}
+	if len(d.Providers) == 0 {
+		return errors.New("the models.dev list holds none of the known providers")
+	}
+	c.dir.Store(d)
+	return c.Store.SaveState("directory", savedDirectory{time.Now().UTC(), d})
+}
+
+// Facts is what is known in advance about a model.
+func (c *Catalog) Facts(kind, model string) caps.Set {
+	return upstream.Facts(c.dir.Load(), kind, model)
+}
+
+// Refresh updates every member's facts and saves them if anything changed.
+func (c *Catalog) Refresh(ctx context.Context) error {
+	cfg := c.Store.Snapshot()
+	lists := map[string]map[string]upstream.Found{}
+	for i := range cfg.Endpoints {
+		e := &cfg.Endpoints[i]
+		if !e.Enabled {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		found, err := c.Client.Models(ctx, e, c.Store.Secret(e.ID))
+		cancel()
+		if err != nil {
+			continue // it is resting or gone, and what was known before still stands
+		}
+		lists[e.ID] = map[string]upstream.Found{}
+		for _, f := range found {
+			lists[e.ID][f.ID] = f
+		}
+	}
+	apply := func(cfg *store.Config) (changed bool) {
+		for i := range cfg.Models {
+			for j := range cfg.Models[i].Members {
+				m := &cfg.Models[i].Members[j]
+				if e := cfg.Endpoint(m.EndpointID); e != nil {
+					changed = c.fill(e, m, lists[e.ID]) || changed
+				}
+			}
+		}
+		return changed
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	var trial store.Config
+	if err := json.Unmarshal(raw, &trial); err != nil {
+		return err
+	}
+	if !apply(&trial) {
+		return nil
+	}
+	return c.Store.Update("router", "model facts refreshed", "", func(e *store.Edit) error { apply(e.Config); return nil })
+}
+
+// fill sets what the catalog and the endpoint say about a member.
+func (c *Catalog) fill(e *store.Endpoint, m *store.Member, list map[string]upstream.Found) (changed bool) {
+	if facts := c.Facts(e.Kind, m.Model); !reflect.DeepEqual(facts, m.Catalog) && (len(facts) > 0 || len(m.Catalog) > 0) {
+		m.Catalog, changed = facts, true
+	}
+	if f, ok := list[m.Model]; ok {
+		if !reflect.DeepEqual(f.Reported, m.Reported) && (len(f.Reported) > 0 || len(m.Reported) > 0) {
+			m.Reported, changed = f.Reported, true
+		}
+		if !reflect.DeepEqual(f.Rejects, m.Rejects) && (len(f.Rejects) > 0 || len(m.Rejects) > 0) {
+			m.Rejects, changed = f.Rejects, true
+		}
+	}
+	return changed
+}
+
+// Run keeps everything fresh until ctx ends.
+func (c *Catalog) Run(ctx context.Context) {
+	at := c.load()
+	tick := time.NewTicker(time.Hour)
+	defer tick.Stop()
+	for n := 0; ; n++ {
+		if c.Store.Snapshot().Settings.FetchDirectory && time.Since(at) > 24*time.Hour {
+			if err := c.Fetch(ctx); ctx.Err() != nil {
+				return
+			} else if err != nil {
+				slog.Warn("the public list of models could not be downloaded; it will be tried again in an hour", "error", err)
+			} else {
+				at = time.Now()
+			}
+		}
+		if n%6 == 0 {
+			if err := c.Refresh(ctx); err != nil {
+				slog.Warn("model facts could not be refreshed", "error", err)
+			}
+		}
+		if err := c.Store.Prune(); err != nil {
+			slog.Error("old records could not be removed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}

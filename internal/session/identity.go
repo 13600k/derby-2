@@ -94,7 +94,7 @@ func Chain(start digest, r *dialect.Request) []digest {
 	return out
 }
 
-const maxTurns = 200_000
+const maxTurns = 50_000
 
 // Index remembers the turns of recent conversations, to recognise the next
 // request of one whose client sends no ID.
