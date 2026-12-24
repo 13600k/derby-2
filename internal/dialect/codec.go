@@ -1,6 +1,7 @@
 package dialect
 
 import (
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"fmt"
 	"strings"
@@ -105,6 +106,8 @@ func For(f Format) Codec {
 	switch f {
 	case Messages:
 		return messagesCodec{}
+	case Chat:
+		return chatCodec{}
 	}
 	return nil
 }
@@ -176,6 +179,15 @@ func (m *Media) dataURL() string {
 	return "data:" + m.MIME + ";base64," + m.Data
 }
 
+// text decodes a text file.
+func (m *Media) text() (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(m.Data)
+	if err != nil {
+		return "", badRequest("a file is not valid base64")
+	}
+	return string(raw), nil
+}
+
 // addTurn appends blocks, joining consecutive turns of the same role.
 func (r *Request) addTurn(role Role, blocks ...Block) {
 	if len(blocks) == 0 {
@@ -202,6 +214,13 @@ func resultsFirst(blocks []Block) []Block {
 		}
 	}
 	return out
+}
+
+func needsOwnFormat(r *Request) error {
+	if len(r.Needs) > 0 {
+		return &Unsupported{strings.Join(r.Needs, ", ")}
+	}
+	return nil
 }
 
 const jsonOnlyHint = "Reply with a single JSON object and nothing else."

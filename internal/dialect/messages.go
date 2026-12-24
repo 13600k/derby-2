@@ -279,6 +279,9 @@ func msgCacheControl(c *CacheHint) obj {
 const defaultMaxOutput = 8192
 
 func (messagesCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []string, error) {
+	if err := needsOwnFormat(r); err != nil {
+		return nil, nil, err
+	}
 	lost := drops(slices.Clone(r.Unmapped))
 	body := obj{"model": o.Model}
 	if r.Stream {
@@ -626,11 +629,11 @@ func encodeMsgSource(r *Request, b Block) (obj, error) {
 	case b.Kind == KindImage || m.MIME == "application/pdf":
 		return obj{"type": "base64", "media_type": m.MIME, "data": m.Data}, nil
 	case strings.HasPrefix(m.MIME, "text/"):
-		text, err := base64.StdEncoding.DecodeString(m.Data)
+		text, err := m.text()
 		if err != nil {
-			return nil, badRequest("a file is not valid base64")
+			return nil, err
 		}
-		return obj{"type": "text", "media_type": "text/plain", "data": string(text)}, nil
+		return obj{"type": "text", "media_type": "text/plain", "data": text}, nil
 	}
 	return nil, &Unsupported{"files of type " + m.MIME}
 }

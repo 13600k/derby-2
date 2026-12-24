@@ -72,6 +72,8 @@ type Request struct {
 
 	// Unmapped names settings and content the internal format has no place for.
 	Unmapped []string
+	// Needs names features only members speaking the agent's own format offer.
+	Needs []string
 }
 
 type Turn struct {
