@@ -56,33 +56,33 @@ llama.cpp build 13642 and whisper.cpp b5907, with small models.
 
 `caps.Type` with `Language = ""`; `caps.Types` lists each with its name, APIs and fields. New fields: `dimensions`, `shorter_vectors`, `max_batch`, `max_documents`, `transcript_formats`, `translates`, `max_file_mb`, `voices`, `audio_formats`, `max_characters`, `image_edits`, `image_formats`, `max_images`, `price_search`, `price_minute`, `price_characters`, `price_image`. `store.LogicalModel` gets `Type` and `Reference`, `store.Endpoint` gets `Services`. How alike a member's vectors are is part of its health record, because it is found out while running.
 
-- [ ] Tests: merge per type, a list without fixed options, old configs, a Claude plan can't join a model of another type.
-- [ ] Implement, commit.
+- [x] Tests: merge per type, a list without fixed options, old configs, a Claude plan can't join a model of another type.
+- [x] Implement, commit.
 
 ### Task 2: Reading, writing and checking requests (`internal/media`)
 
-- [ ] Tests per API: read, write for each kind of member, check the reply, each finding of the table above.
-- [ ] Implement, fuzz the readers, commit.
+- [x] Tests per API: read, write for each kind of member, check the reply, each finding of the table above.
+- [x] Implement, fuzz the readers, commit.
 
 ### Task 3: Carrying them (`internal/route/relay.go`, `internal/api/media.go`)
 
-- [ ] `fakellm` serves these APIs and fails on demand.
-- [ ] Tests: failover for each class of failure, queue, splitting, every line of the review focus, the log.
-- [ ] Implement, commit.
+- [x] `fakellm` serves these APIs and fails on demand.
+- [x] Tests: failover for each class of failure, queue, splitting, every line of the review focus, the log.
+- [x] Implement, commit.
 
 ### Task 4: Finding out (`internal/upstream`, `internal/admin`)
 
-- [ ] Tests: detection of whisper.cpp and of what a server offers, facts per kind, live tests per type, the reference and its comparison, "start over", re-check after an outage.
-- [ ] Implement, commit.
+- [x] Tests: detection of whisper.cpp and of what a server offers, facts per kind, live tests per type, the reference and its comparison, "start over", re-check after an outage.
+- [x] Implement, commit.
 
 ### Task 5: Listing and documentation
 
-- [ ] `/v1/models` and `/llms.txt` per type; Codex sees language models only. README.
+- [x] `/v1/models` and `/llms.txt` per type; Codex sees language models only. README.
 
 ### Task 6: Web UI
 
-- [ ] Type when making a model, fields and settings per type, what an endpoint offers, vectors that don't match, "start over", what a request did. Browser tests, all pages at both widths and themes.
+- [x] Type when making a model, fields and settings per type, what an endpoint offers, vectors that don't match, "start over", what a request did. Browser tests, all pages at both widths and themes.
 
 ### Task 7: hightide
 
-- [ ] Drills with real servers: each API through the OpenAI SDK, failover while a server is killed, the trap model stays out, a swapped model is caught. One picture with a temporary stable-diffusion.cpp, removed afterwards. All earlier drills again.
+- [x] Drills with real servers: each API through the OpenAI SDK, failover while a server is killed, the trap model stays out, a swapped model is caught. One picture with a temporary stable-diffusion.cpp, removed afterwards. All earlier drills again.
