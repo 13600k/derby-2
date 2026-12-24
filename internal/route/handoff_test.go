@@ -142,3 +142,32 @@ func TestConversationsKeepApart(t *testing.T) {
 		}
 	}
 }
+
+// TestSharedStore is for vLLM and SGLang, which reach the shared cache by
+// themselves. The router only has to choose well, and say what came of it.
+func TestSharedStore(t *testing.T) {
+	for _, cached := range []bool{true, false} {
+		g := newRig(t, dialect.Chat, dialect.Chat, dialect.Chat)
+		for i := range g.cfg.Endpoints {
+			g.cfg.Endpoints[i].Kind = "vllm"
+		}
+		g.cfg.Endpoints[0].CacheGroup, g.cfg.Endpoints[2].CacheGroup = "gpu", "gpu"
+		body := turn(dialect.Chat, "ann", 1)
+		if cached { // the store has it, so the third server finds it there
+			j := g.job(dialect.Chat, body, nil)
+			only := *g.model()
+			only.Members = only.Members[2:]
+			j.Model, j.Identity.Session = &only, "someone else"
+			g.do(t.Context(), j)
+		}
+		g.send(dialect.Chat, body)
+		g.fakes[0].Set("", fakellm.Overloaded)
+		r := g.send(dialect.Chat, turn(dialect.Chat, "ann", 2))
+		if r.by() != "c" {
+			t.Fatalf("it should go to the server that shares the cache, not to %s", r.by())
+		}
+		if m := r.Attempts[len(r.Attempts)-1].Cache; (m != nil) != cached || cached && (m.How != "shared" || m.Tokens == 0) {
+			t.Errorf("cached %v: %+v", cached, m)
+		}
+	}
+}

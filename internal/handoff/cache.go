@@ -3,9 +3,6 @@ package handoff
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"sync"
 	"time"
 
@@ -17,12 +14,12 @@ import (
 type Servers interface {
 	Llama(ctx context.Context, e *store.Endpoint) (upstream.Print, int, error)
 	Held(ctx context.Context, e *store.Endpoint) ([]int, error)
-	Slot(ctx context.Context, e *store.Endpoint, slot int, action, file string) (int, error)
+	Slot(ctx context.Context, e *store.Endpoint, slot int, action, file string) (tokens int, size int64, err error)
 }
 
 // Move says how a conversation's cache got to the server that needed it.
 type Move struct {
-	How    string `json:"how"` // moved: from the last server. restored: from a saved copy. failed: read again
+	How    string `json:"how"` // moved: from the last server. restored: from a saved copy. shared: through storage both servers use. failed: read again
 	Tokens int    `json:"tokens"`
 	MS     int64  `json:"ms"`
 }
@@ -38,8 +35,10 @@ type Cache struct {
 	Servers Servers
 	Limit   time.Duration // the longest a move may take
 	Min     int           // shorter conversations are read again faster
+	Most    func() int64  // bytes that the copies of one group may take
 
 	mu      sync.Mutex
+	pools   map[string]*pool   // by group and kind of server
 	servers map[string]*server // by endpoint
 	talks   map[string]*talk   // by conversation
 	saving  sync.WaitGroup
@@ -47,7 +46,7 @@ type Cache struct {
 }
 
 func NewCache(s Servers) *Cache {
-	return &Cache{Servers: s, Limit: 20 * time.Second, Min: 1024, servers: map[string]*server{}, talks: map[string]*talk{}, now: time.Now}
+	return &Cache{Servers: s, Limit: 20 * time.Second, Min: 1024, Most: func() int64 { return 10 << 30 }, pools: map[string]*pool{}, servers: map[string]*server{}, talks: map[string]*talk{}, now: time.Now}
 }
 
 type server struct {
@@ -70,10 +69,8 @@ type talk struct {
 	slot     int
 	tokens   int
 	used     time.Time
-	// The saved copy, if there is one.
-	file, group string
-	print       upstream.Print
-	saved       int
+	copy     *copied // the saved copy, if it is still this conversation's
+	saved    int
 }
 
 // Seat is a slot held for one request.
@@ -119,7 +116,7 @@ func (c *Cache) Sit(ctx context.Context, e *store.Endpoint, conversation string,
 	was := srv.slots[n].talk
 	srv.slots[n].busy++
 	srv.slots[n].talk = conversation
-	from, kept := t.endpoint, t.file != ""
+	from, kept := t.endpoint, t.copy.of(conversation)
 	c.mu.Unlock()
 	s := &Seat{Slot: n, c: c, e: e, srv: srv, t: t, name: conversation, was: was}
 	if from == "" || !t.moving.TryLock() {
@@ -141,13 +138,20 @@ func (c *Cache) Sit(ctx context.Context, e *store.Endpoint, conversation string,
 		how = "moved"
 	}
 	c.mu.Lock()
-	file, tokens := t.file, t.saved
-	fits := file != "" && t.group == e.CacheGroup && t.print == srv.print && srv.print.Known()
+	f, tokens := t.copy, t.saved
+	fits := f.of(conversation) && f.pool == poolName(e, srv.print) && srv.print.Known()
+	if fits {
+		f.busy++ // it must not be overwritten while the server reads it
+	}
 	c.mu.Unlock()
 	if !fits {
 		return s
 	}
-	got, err := c.Servers.Slot(ctx, e, n, "restore", file)
+	got, _, err := c.Servers.Slot(ctx, e, n, "restore", f.name)
+	c.mu.Lock()
+	f.busy--
+	f.used = c.now()
+	c.mu.Unlock()
 	if err != nil || got < tokens-slack {
 		how = "failed"
 	}
@@ -180,22 +184,33 @@ func (c *Cache) fetch(ctx context.Context, old *store.Endpoint, to *server, t *t
 }
 
 func (c *Cache) save(ctx context.Context, e *store.Endpoint, srv *server, n int, t *talk, conversation string) bool {
-	id := sha256.Sum256(fmt.Appendf(nil, "%q %+v %q", e.CacheGroup, srv.print, conversation))
-	file := "d2-" + hex.EncodeToString(id[:16]) + ".kv"
-	c.mu.Lock()
-	want := t.tokens
-	c.mu.Unlock()
-	got, err := c.Servers.Slot(ctx, e, n, "save", file)
-	if err != nil {
-		return false // an earlier copy is still good
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if got < want-slack || got > want+slack { // someone else's conversation, from outside the router
-		t.file = ""
+	if !srv.print.Known() {
 		return false
 	}
-	t.file, t.group, t.print, t.saved = file, e.CacheGroup, srv.print, got
+	c.mu.Lock()
+	want := t.tokens
+	f := c.pool(e, srv.print).take(conversation, t.copy, want, c.Most())
+	if f == nil {
+		c.mu.Unlock()
+		return false
+	}
+	f.busy++
+	c.mu.Unlock()
+	got, size, err := c.Servers.Slot(ctx, e, n, "save", f.name)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	f.busy--
+	f.used = c.now()
+	if err != nil {
+		f.owner = "" // it may be half written
+		return false
+	}
+	f.size, f.tokens = size, got
+	if got < want-slack || got > want+slack { // someone else's conversation, from outside the router
+		f.owner = ""
+		return false
+	}
+	t.copy, t.saved = f, got
 	return true
 }
 

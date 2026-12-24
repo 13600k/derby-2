@@ -27,6 +27,7 @@ type Found struct {
 	Name     string   `json:"name"`
 	Reported caps.Set `json:"reported"`
 	Rejects  []string `json:"rejects"`
+	Slots    int      `json:"slots"` // how many requests its server runs at once, 0 if unknown
 }
 
 type Detected struct {
@@ -285,7 +286,7 @@ func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) (
 		}
 	}
 	if e.Kind == "llamacpp" && len(out) == 1 {
-		c.llamaProps(ctx, e, secret, out[0].Reported)
+		out[0].Slots = c.llamaProps(ctx, e, secret, out[0].Reported)
 	}
 	slices.SortFunc(out, func(a, b Found) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil
@@ -424,19 +425,21 @@ func claude(tree map[string]any, put func(string, any)) (rejects []string) {
 	return rejects
 }
 
-// llamaProps reads what llama.cpp says about its one loaded model.
-func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret string, s caps.Set) {
+// llamaProps reads what llama.cpp says about its one loaded model, and returns
+// how many slots it has.
+func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret string, s caps.Set) (slots int) {
 	status, _, body, err := c.get(ctx, e, secret, strings.TrimSuffix(e.BaseURL, "/v1")+"/props")
 	var p struct {
 		Settings struct {
 			Context int `json:"n_ctx"`
 		} `json:"default_generation_settings"`
+		Slots      int             `json:"total_slots"`
 		FType      string          `json:"model_ftype"`
 		Modalities map[string]bool `json:"modalities"`
 		Template   map[string]bool `json:"chat_template_caps"`
 	}
 	if err != nil || status != 200 || json.Unmarshal(body, &p) != nil {
-		return
+		return 0
 	}
 	s.Put("context_window", p.Settings.Context, caps.Reported)
 	s.Put("quantization", p.FType, caps.Reported)
@@ -452,6 +455,7 @@ func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret strin
 			s.Put(to, v, caps.Reported)
 		}
 	}
+	return max(p.Slots, 0)
 }
 
 // Facts is what the public list and the provider's own API documentation say

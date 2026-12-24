@@ -32,6 +32,8 @@ type Engine struct {
 	// KeepAlive is how long an agent may hear nothing before it gets a sign of
 	// life.
 	KeepAlive time.Duration
+	// Queue is the longest a request waits for room on a full server.
+	Queue time.Duration
 
 	refused *tokens
 	sigMu   sync.Mutex
@@ -39,7 +41,7 @@ type Engine struct {
 }
 
 func NewEngine(c *upstream.Client, f *upstream.Fetcher, s *dialect.Sealer) *Engine {
-	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), KeepAlive: 15 * time.Second, refused: newTokens(), sigs: map[string]string{}}
+	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), KeepAlive: 15 * time.Second, Queue: 10 * time.Minute, refused: newTokens(), sigs: map[string]string{}}
 }
 
 // Info describes a reply as it begins.
@@ -132,20 +134,26 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 		return res
 	}
 	hold := began.Add(time.Duration(j.Model.HoldSeconds) * time.Second)
+	defer e.State.leave(j)
 	skip := map[string]bool{}
 	var last, refusal *dialect.APIError // refusal: a complaint about the request itself
 	for tries := 0; tries < maxAttempts; {
 		c := e.State.pick(j, all, skip)
 		if c == nil {
-			at, ok := e.State.next(all, skip)
-			if !ok || at.After(hold) || !time.Now().Before(hold) {
+			at, full, ok := e.State.next(all, skip)
+			until := hold
+			if full && j.Model.HoldSeconds > 0 {
+				until = later(hold, began.Add(e.Queue))
+			}
+			if !ok || at.After(until) || !time.Now().Before(until) {
 				if res.Err = refusal; refusal == nil {
 					res.Err = e.State.exhausted(j, all, last)
 				}
 				break
 			}
 			from := time.Now()
-			alive := e.hold(ctx, w, at)
+			changed := e.State.join(j, all, skip)
+			alive := e.hold(ctx, w, at, changed)
 			res.Waited += time.Since(from)
 			if !alive {
 				res.Gone = true
@@ -248,8 +256,7 @@ func nobody(j *Job, lacking map[string]string) *dialect.APIError {
 }
 
 // hold waits until a member may be free, and keeps the agent on the line.
-func (e *Engine) hold(ctx context.Context, w *writer, at time.Time) bool {
-	changed := e.State.Changed()
+func (e *Engine) hold(ctx context.Context, w *writer, at time.Time, changed <-chan struct{}) bool {
 	timer := time.NewTimer(max(time.Until(at), 10*time.Millisecond))
 	defer timer.Stop()
 	alive := time.NewTicker(max(e.KeepAlive/3, time.Millisecond))
@@ -324,6 +331,8 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 		}
 		if seat != nil {
 			a.Cache = seat.Move
+		} else if was := e.State.lived(j); fail == nil && !gone && c.e.CacheGroup != "" && was != "" && was != c.m.ID && j.group(was) == c.e.CacheGroup && x.col.Usage.CacheRead > 0 {
+			a.Cache = &handoff.Move{How: "shared", Tokens: x.col.Usage.CacheRead}
 		}
 		w.res.Attempts = append(w.res.Attempts, a)
 		if gone {

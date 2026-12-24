@@ -52,11 +52,13 @@ type State struct {
 	places  map[string]place // by conversation and logical model
 	starts  map[string]place // by instructions and tools, for subagents
 	changed chan struct{}    // closed and replaced when a member may be free again
+	queue   map[*Job]*waiter
+	turns   map[string]time.Time // when a session last got a place, while anyone waits
 	now     func() time.Time
 }
 
 func NewState() *State {
-	return &State{health: map[string]*health{}, places: map[string]place{}, starts: map[string]place{}, changed: make(chan struct{}), now: time.Now}
+	return &State{health: map[string]*health{}, places: map[string]place{}, starts: map[string]place{}, queue: map[*Job]*waiter{}, turns: map[string]time.Time{}, changed: make(chan struct{}), now: time.Now}
 }
 
 func target(e *store.Endpoint, m *store.Member) string { return e.ID + " " + m.Model }
@@ -299,6 +301,7 @@ type Status struct {
 	Until     *time.Time    `json:"until"`
 	ResetAt   *time.Time    `json:"reset_at"`
 	Active    int           `json:"active"`
+	Waiting   int           `json:"waiting"`       // requests in the queue that it could take
 	Warm      int           `json:"conversations"` // conversations whose cache is probably warm here
 	FirstMS   float64       `json:"first_token_ms"`
 	PerSecond float64       `json:"tokens_per_second"`
@@ -345,6 +348,11 @@ func (s *State) Statuses(cfg *store.Config) map[string]Status {
 				}
 				for _, l := range h.Learned {
 					st.Learned = append(st.Learned, l...)
+				}
+			}
+			for _, w := range s.queue {
+				if w.wants[target(e, m)] {
+					st.Waiting++
 				}
 			}
 			if h := s.resting(e, m); h != nil {

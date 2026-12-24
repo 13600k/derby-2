@@ -11,8 +11,10 @@ let n = 0;
 const talk = () => { const id = `${Date.now()}-${n++}`; return [{ role: 'user', content: `Notes ${id}. ` + Array.from({ length: 230 }, (_, i) => `Item ${i} is worth ${(i * 7 + n) % 97} points.`).join(' ') + ' The code word is heron. Reply OK. /no_think' }]; };
 const say = async (messages, text) => {
   if (text) messages.push({ role: 'user', content: text });
-  const t = Date.now(), r = await ant.messages.create({ model: 'drill-ab', max_tokens: 60, temperature: 0, messages }), ms = Date.now() - t, words = r.content.map((c) => c.text ?? '').join('').trim(); messages.push({ role: 'assistant', content: words });
-  const q = (await api('GET', '/requests?limit=5')).body, row = (q.requests ?? q.rows ?? q).find((x) => x.model === 'drill-ab'), a = row.detail.attempts.at(-1);
+  const t = Date.now(), { data: r, response } = await ant.messages.create({ model: 'drill-ab', max_tokens: 60, temperature: 0, messages }).withResponse(), ms = Date.now() - t, words = r.content.map((c) => c.text ?? '').join('').trim(); messages.push({ role: 'assistant', content: words });
+  const id = response.headers.get('x-derby2-request-id'); let row; // the log is written a moment after the reply
+  for (let i = 0; i < 30 && !row; i++) { const q = await api('GET', `/requests/${id}`); if (q.status === 200) row = q.body.request ?? q.body; else await new Promise((r) => setTimeout(r, 100)); }
+  const a = row.detail.attempts.at(-1);
   return { ms, words, by: a.name, cached: r.usage.cache_read_input_tokens, all: r.usage.input_tokens + (r.usage.cache_read_input_tokens ?? 0), move: a.cache };
 };
 const ask = 'What is the code word? One word. /no_think', show = (r) => `${r.by}, ${r.ms} ms, ${r.cached} of ${r.all} tokens from cache, ${r.move ? `${r.move.how} in ${r.move.ms} ms` : 'no move'}: "${r.words}"`;

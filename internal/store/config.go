@@ -76,13 +76,22 @@ type LogicalModel struct {
 	Created     time.Time  `json:"created"`
 }
 
+// Room is how many requests the member takes at once, or 0 for any number.
+func (m *Member) Room() int {
+	if m.MaxConcurrent > 0 {
+		return m.MaxConcurrent
+	}
+	return m.Slots
+}
+
 // Member is one endpoint's version of a logical model.
 type Member struct {
 	ID            string         `json:"id"`
 	EndpointID    string         `json:"endpoint_id"`
 	Model         string         `json:"model"` // the endpoint's own name for it
 	Enabled       bool           `json:"enabled"`
-	MaxConcurrent int            `json:"max_concurrent"` // 0 means no limit
+	MaxConcurrent int            `json:"max_concurrent"` // 0 means what the server has room for, if it says so
+	Slots         int            `json:"slots"`          // how many requests its server runs at once, 0 if unknown
 	Format        dialect.Format `json:"format"`         // empty picks the best one per request
 	Timers        Timers         `json:"timers"`
 	Rejects       []string       `json:"rejects"` // optional settings it is known to refuse
@@ -165,10 +174,14 @@ type Settings struct {
 	FetchDirectory bool     `json:"fetch_directory"` // download the public models.dev list
 	OTLPEndpoint   string   `json:"otlp_endpoint"`
 	MetricsPublic  bool     `json:"metrics_public"` // serve /metrics without signing in
+	CacheGB        int      `json:"cache_gb"`       // for the saved KV caches of one group
 }
 
+// DefaultCacheGB also stands in for 0, which older settings have.
+const DefaultCacheGB = 10
+
 func Default() *Config {
-	return &Config{Settings: Settings{StoreReplies: true, ReplyDays: 7, LogDays: 30, FetchDirectory: true}}
+	return &Config{Settings: Settings{StoreReplies: true, ReplyDays: 7, LogDays: 30, FetchDirectory: true, CacheGB: DefaultCacheGB}}
 }
 
 // NewID makes a short random ID with a readable prefix.
@@ -346,6 +359,9 @@ func (c *Config) Validate() error {
 	s := c.Settings
 	if s.ReplyDays < 0 || s.ReplyDays > 365 || s.LogDays < 1 || s.LogDays > 3650 {
 		bad("logs are kept 1 to 3650 days and stored replies 0 to 365 days")
+	}
+	if s.CacheGB < 0 || s.CacheGB > 100_000 {
+		bad("the saved caches of a group can take 1 to 100000 GB")
 	}
 	return errors.Join(errs...)
 }

@@ -147,6 +147,9 @@ func (c *Catalog) fill(e *store.Endpoint, m *store.Member, list map[string]upstr
 		if !reflect.DeepEqual(f.Rejects, m.Rejects) && (len(f.Rejects) > 0 || len(m.Rejects) > 0) {
 			m.Rejects, changed = f.Rejects, true
 		}
+		if f.Slots != m.Slots {
+			m.Slots, changed = f.Slots, true
+		}
 	}
 	return changed
 }

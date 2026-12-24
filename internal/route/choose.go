@@ -150,7 +150,7 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		if skip[c.m.ID] || s.resting(c.e, c.m) != nil {
 			continue
 		}
-		if h := s.at(target(c.e, c.m)); c.m.MaxConcurrent > 0 && h.active >= c.m.MaxConcurrent {
+		if n := c.m.Room(); n > 0 && (s.at(target(c.e, c.m)).active >= n || s.behind(j, target(c.e, c.m))) {
 			continue
 		}
 		free = append(free, c)
@@ -168,7 +168,7 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		return ok && float64(j.chars)/per > float64(window)
 	}
 	load := func(c *candidate) float64 {
-		return float64(s.at(target(c.e, c.m)).active) / float64(max(c.m.MaxConcurrent, 1))
+		return float64(s.at(target(c.e, c.m)).active) / float64(max(c.m.Room(), 1))
 	}
 	price := func(c *candidate) float64 { // agents read far more than they write
 		in, ok := c.caps.Num("price_input")
@@ -213,14 +213,18 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 			known = known && now.Before(p.Until)
 		}
 		if known {
-			for _, c := range free {
-				if c.m.ID == p.Member && !small(c) {
-					best = c
-				}
+			group := j.group(p.Member)
+			at := slices.IndexFunc(free, func(c *candidate) bool { return c.m.ID == p.Member && !small(c) })
+			if at < 0 && group != "" { // the next best is a server that can get at the cache
+				at = slices.IndexFunc(free, func(c *candidate) bool { return c.e.CacheGroup == group && !small(c) })
+			}
+			if at >= 0 {
+				best = free[at]
 			}
 		}
 	}
 	s.at(target(best.e, best.m)).active++
+	s.served(j)
 	if !j.Identity.Main() {
 		// Remember the start at once, so that subagents launched together meet.
 		key := j.Model.ID + " " + j.Identity.Prefix
@@ -229,6 +233,25 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		}
 	}
 	return best
+}
+
+// group returns the cache group of a member's endpoint.
+func (j *Job) group(member string) string {
+	for i := range j.Model.Members {
+		if m := &j.Model.Members[i]; m.ID == member {
+			if e := j.Config.Endpoint(m.EndpointID); e != nil {
+				return e.CacheGroup
+			}
+		}
+	}
+	return ""
+}
+
+// lived returns the member that served a conversation last.
+func (s *State) lived(j *Job) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.places[j.conversation()].Member
 }
 
 // warmth is how long a member probably keeps this conversation cached.
@@ -251,8 +274,8 @@ func (s *State) settle(j *Job, c *candidate) {
 }
 
 // next says when the earliest of the members may be free again. ok is false when
-// none will be without help.
-func (s *State) next(all []*candidate, skip map[string]bool) (at time.Time, ok bool) {
+// none will be without help, and full when one only lacks room.
+func (s *State) next(all []*candidate, skip map[string]bool) (at time.Time, full, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range all {
@@ -264,12 +287,14 @@ func (s *State) next(all []*candidate, skip map[string]bool) (at time.Time, ok b
 			if t = h.Until; h.Test {
 				t = later(t, s.now()).Add(time.Second) // the test takes a moment
 			}
+		} else {
+			full = true
 		}
 		if !ok || t.Before(at) {
 			at, ok = t, true
 		}
 	}
-	return at, ok
+	return at, full, ok
 }
 
 func later(a, b time.Time) time.Time {
@@ -296,7 +321,7 @@ func (s *State) exhausted(j *Job, all []*candidate, last *dialect.APIError) *dia
 			if soonest.IsZero() || h.Until.Before(soonest) {
 				soonest = h.Until
 			}
-		} else if n := s.at(target(c.e, c.m)).active; c.m.MaxConcurrent > 0 && n >= c.m.MaxConcurrent {
+		} else if n := s.at(target(c.e, c.m)).active; c.m.Room() > 0 && n >= c.m.Room() {
 			reason, soonest = "at its limit of simultaneous requests", now.Add(2*time.Second)
 		}
 		why = append(why, c.name()+": "+reason)

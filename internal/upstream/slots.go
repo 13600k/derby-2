@@ -92,37 +92,40 @@ func (c *Client) Held(ctx context.Context, e *store.Endpoint) ([]int, error) {
 }
 
 // Slot saves a slot's KV cache to a file in the server's cache folder, or
-// restores it from there. It returns the number of tokens moved.
-func (c *Client) Slot(ctx context.Context, e *store.Endpoint, slot int, action, file string) (int, error) {
+// restores it from there. It returns the number of tokens moved and the size of
+// the file.
+func (c *Client) Slot(ctx context.Context, e *store.Endpoint, slot int, action, file string) (tokens int, size int64, err error) {
 	ctx = context.WithValue(ctx, connectKey{}, 2*time.Second)
 	body, err := json.Marshal(map[string]string{"filename": file})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", root(e)+"/slots/"+strconv.Itoa(slot)+"?action="+action, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	c.sign(req, e, "", c.secret(e.ID))
 	res, err := c.http.Do(req)
 	if err != nil {
-		return 0, unreachable(ctx, err)
+		return 0, 0, unreachable(ctx, err)
 	}
 	defer res.Body.Close()
 	var v struct {
-		Saved    int `json:"n_saved"`
-		Restored int `json:"n_restored"`
+		Saved    int   `json:"n_saved"`
+		Restored int   `json:"n_restored"`
+		Written  int64 `json:"n_written"`
+		Read     int64 `json:"n_read"`
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<16))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if res.StatusCode != 200 {
-		return 0, fmt.Errorf("status %d", res.StatusCode)
+		return 0, 0, fmt.Errorf("status %d", res.StatusCode)
 	}
 	if err := json.Unmarshal(b, &v); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return v.Saved + v.Restored, nil
+	return v.Saved + v.Restored, v.Written + v.Read, nil
 }

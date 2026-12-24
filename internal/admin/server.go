@@ -454,13 +454,13 @@ func (s *Server) complete(ctx context.Context, m *store.LogicalModel, old *store
 	lists := map[string]map[string]upstream.Found{}
 	for i := range m.Members {
 		x := &m.Members[i]
-		x.Catalog, x.Reported, x.Tested, x.Rejects = nil, nil, nil, nil
+		x.Catalog, x.Reported, x.Tested, x.Rejects, x.Slots = nil, nil, nil, nil, 0
 		if old != nil {
 			if j := slices.IndexFunc(old.Members, func(o store.Member) bool {
 				return o.ID == x.ID && o.EndpointID == x.EndpointID && o.Model == x.Model
 			}); j >= 0 {
 				o := old.Members[j]
-				x.Catalog, x.Reported, x.Tested, x.Rejects = o.Catalog, o.Reported, o.Tested, o.Rejects
+				x.Catalog, x.Reported, x.Tested, x.Rejects, x.Slots = o.Catalog, o.Reported, o.Tested, o.Rejects, o.Slots
 				continue
 			}
 		}

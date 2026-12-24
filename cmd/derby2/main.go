@@ -168,6 +168,13 @@ func serve() error {
 
 	client := upstream.NewClient(version, st.Secret)
 	engine := route.NewEngine(client, upstream.NewFetcher(), dialect.NewSealer(st.Box.Derive("reasoning")))
+	engine.Cache.Most = func() int64 {
+		gb := st.Snapshot().Settings.CacheGB
+		if gb == 0 {
+			gb = store.DefaultCacheGB
+		}
+		return int64(gb) << 30
+	}
 	agents := &api.Server{Store: st, Engine: engine, Index: session.NewIndex(), Limiter: guard.NewLimiter(), Recorder: obs.NewRecorder(st, version), Version: version}
 	catalog := &admin.Catalog{Store: st, Client: client}
 	ui := &admin.Server{Store: st, Agents: agents, Client: client, Catalog: catalog, Files: web.Files(), Version: version, Started: time.Now().UTC()}

@@ -93,7 +93,7 @@ func (l *Llama) serve(s *Server, w http.ResponseWriter, r *http.Request) {
 			reply(w, 400, obj{"error": obj{"message": "Unable to " + action + " slot"}})
 		case action == "save":
 			l.Folder.files[in.Filename] = l.slots[n]
-			reply(w, 200, obj{"id_slot": n, "n_saved": l.slots[n].tokens - 1})
+			reply(w, 200, obj{"id_slot": n, "n_saved": l.slots[n].tokens - 1, "n_written": l.slots[n].tokens * 1000})
 		default:
 			l.slots[n] = got
 			reply(w, 200, obj{"id_slot": n, "n_restored": got.tokens - 1})

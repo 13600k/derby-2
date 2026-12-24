@@ -19,6 +19,7 @@
 
 - llama.cpp, slot save and restore between two servers: 1.1 s against 19.4 s for reading 4,455 tokens again. The file was 511 MB without a quantized cache.
 - A Q4 server loads a Q8 server's file without an error. The router has to compare the servers itself.
+- Measured on hightide after Task 1: a conversation of 2,690 tokens changes servers in 0.8 s instead of 13.4 s, also after the first server was killed. One copy takes about 160 MB.
 - llama.cpp `--cache-disk` does not move a conversation: a second server on the same folder reused 0 of 3,023 tokens. Not used.
 
 ## Review focus
@@ -35,33 +36,33 @@
 
 **Files:** create `internal/handoff/cache.go`, `cache_test.go`; modify `internal/store/config.go`, `internal/upstream/detect.go`, `internal/route/engine.go`, `internal/fakellm/fakellm.go` (slots API).
 
-**Interfaces:** `store.Endpoint` gains `CacheGroup string` and `SaveEveryTurn bool`. `handoff.Print` is what two servers must share: `{ModelBytes, Params int64; Quant, Build, KV string}`. `(*Cache).Before(ctx, from, to *store.Endpoint, conversation string) Move` restores; `(*Cache).After(...)` saves. `Move{How string; MS int64; Tokens int}` goes into the attempt's record.
+**Interfaces:** `store.Endpoint` gains `CacheGroup string` and `SaveEveryTurn bool`. `upstream.Print` is what two servers must share: `{ModelBytes, Params int64; Quant, Build, KV string}`. `(*Cache).Before(ctx, from, to *store.Endpoint, conversation string) Move` restores; `(*Cache).After(...)` saves. `Move{How string; MS int64; Tokens int}` goes into the attempt's record.
 
-- [ ] Tests against the fake server: a conversation that moves within a group is saved on the old server and restored on the new one before the request is sent; servers with different prints never exchange files; a crashed old server uses the last save when `SaveEveryTurn` is on, and otherwise reads again; a restore that fails or takes over 20 s is skipped and the request still succeeds; two conversations on one slot never swap files.
-- [ ] Implement, test with `-race`, commit.
+- [x] Tests against the fake server: a conversation that moves within a group is saved on the old server and restored on the new one before the request is sent; servers with different prints never exchange files; a crashed old server uses the last save when `SaveEveryTurn` is on, and otherwise reads again; a restore that fails or takes over 20 s is skipped and the request still succeeds; two conversations on one slot never swap files.
+- [x] Implement, test with `-race`, commit.
 
 ### Task 2: Limits for the shared folder
 
-**Files:** create `internal/handoff/folder.go`, `folder_test.go`; modify `deploy/compose.yml`, `deploy/compose.testrig.yml`.
+**Changed while building.** The router was to delete old files itself. That needs access to the folder, the right permissions and a mount on every machine. The server says how large each file is that it writes, so the router now uses a fixed series of names and overwrites the oldest. It needs no access at all.
 
-**Interfaces:** `Folder{Dir string; MaxBytes int64; MaxAge time.Duration}` with `Trim()`. The router mounts the folder at `/cache` and touches only files it named itself (`d2-<32 hex>.kv`).
+**Files:** create `internal/handoff/pool.go`, `pool_test.go`; modify `store/config.go` (`Settings.CacheGB`, 10 by default, per group).
 
-- [ ] Tests: the oldest go first until the size fits; files with other names are left alone; a file in use for a restore stays; a folder that isn't mounted switches saving off with one warning.
-- [ ] Implement, test, commit.
+- [x] Tests: the copies never take more than the limit; the oldest goes first; a conversation keeps its own file; a file that a server is reading stays; a conversation larger than the limit is not saved.
+- [x] Implement, test, commit.
 
 ### Task 3: Shared stores for vLLM and SGLang
 
-- [ ] Tests: on failover, members of the same cache group come before others in the same order; the record says `shared` only when the reply reports cached tokens.
-- [ ] Implement, test, commit. Not testable for real without a GPU server; the report says so.
+- [x] Tests: on failover, members of the same cache group come before others in the same order; the record says `shared` only when the reply reports cached tokens.
+- [x] Implement, test, commit. Not testable for real without a GPU server; the report says so.
 
 ### Task 4: Fair queues
 
 **Files:** create `internal/route/queue.go`, `queue_test.go`; modify `choose.go`, `engine.go`.
 
-**Interfaces:** `(*State).wait(ctx, j) (turn func())`. A member's `MaxConcurrent` defaults to the server's reported slot count for own servers.
+**Interfaces:** `(*State).join`, `leave` and `behind`. `Member.Room()` is `MaxConcurrent`, or the slot count llama.cpp reports. A request waits up to 10 minutes for room, but only if the model may hold requests at all.
 
-- [ ] Tests: main agents go before subagents; among equals, conversations take turns, so one agent with 20 requests can't hold up another with one; a subagent that has waited 60 s goes first; hanging up frees the place; revoking a key empties its places.
-- [ ] Implement, test, commit.
+- [x] Tests: main agents go before subagents; among equals, conversations take turns, so one agent with 20 requests can't hold up another with one; a subagent that has waited 60 s goes first; hanging up frees the place; revoking a key empties its places.
+- [x] Implement, test, commit.
 
 ### Task 5: Summarising to fit, and the largest window
 
