@@ -333,7 +333,7 @@ func widen(s **caps.Spread, v float64) {
 // Describe sums up a logical model. leaveOut names members to ignore, for
 // previews.
 func Describe(cfg *store.Config, m *store.LogicalModel, states map[string]route.Status, leaveOut map[string]bool) caps.Entry {
-	e := caps.Entry{ID: m.ID, Aliases: m.Aliases, Name: m.Name, Description: m.Description, Created: m.Created, Members: []caps.MemberInfo{}}
+	e := caps.Entry{ID: m.ID, Type: m.Type, Aliases: m.Aliases, Name: m.Name, Description: m.Description, Created: m.Created, Members: []caps.MemberInfo{}}
 	var sets []caps.Named
 	var cached, success, measured float64
 	for i := range m.Members {
@@ -349,7 +349,7 @@ func Describe(cfg *store.Config, m *store.LogicalModel, states map[string]route.
 			values[k] = v.V
 		}
 		f := x.Format
-		if f == "" {
+		if f == "" && len(ep.Formats) > 0 {
 			f = ep.Formats[0]
 		}
 		e.Members = append(e.Members, caps.MemberInfo{Name: ep.Name, State: st.State, Format: string(f), Values: values})
@@ -368,6 +368,6 @@ func Describe(cfg *store.Config, m *store.LogicalModel, states map[string]route.
 		a, b := math.Round(cached/measured*1000)/1000, math.Round(success/measured*1000)/1000
 		e.Live.CacheHitRate, e.Live.Uptime = &a, &b
 	}
-	e.Merged = caps.Merge(sets, m.Window == store.Largest)
+	e.Merged = caps.MergeAs(m.Type, sets, m.Window == store.Largest)
 	return e
 }

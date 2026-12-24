@@ -37,13 +37,14 @@ type Field struct {
 	Group string `json:"group"`
 	Kind  Kind   `json:"kind"`
 	Rule  Rule   `json:"rule"`
-	// Options are the values a list may hold.
+	// Options are the values a list may hold, or nil for any.
 	Options []string `json:"options,omitempty"`
 }
 
 var Efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
-// Fields is every capability, in the order the UI and API show them.
+// Fields is every capability. Types says which ones a model of a type has, and in
+// which order they are shown.
 var Fields = []Field{
 	{"context_window", "Context window", "Limits", Int, Smallest, nil},
 	{"max_output_tokens", "Longest reply", "Limits", Int, Smallest, nil},
@@ -69,6 +70,24 @@ var Fields = []Field{
 	{"price_cache_write", "Cache writes, $ per million tokens", "Price", Num, Range, nil},
 	{"quantization", "Quantization", "Model", Text, Each, nil},
 	{"knowledge", "Knowledge cutoff", "Model", Text, Smallest, nil},
+
+	{"dimensions", "Numbers per vector", "Vectors", Int, Smallest, nil},
+	{"shorter_vectors", "Shorter vectors on request", "Vectors", Bool, All, nil},
+	{"max_batch", "Texts in one request to it", "Limits", Int, Smallest, nil},
+	{"max_documents", "Documents in one request", "Limits", Int, Smallest, nil},
+	{"transcript_formats", "Transcript formats", "Input and output", List, Common, []string{"json", "text", "srt", "vtt", "verbose_json", "diarized_json"}},
+	{"translates", "Translates into English", "Input and output", Bool, All, nil},
+	{"max_file_mb", "Largest file, in MB", "Limits", Int, Smallest, nil},
+	{"voices", "Voices", "Input and output", List, Common, nil},
+	{"audio_formats", "Audio formats", "Input and output", List, Common, []string{"mp3", "wav", "opus", "aac", "flac", "pcm"}},
+	{"max_characters", "Longest text, in characters", "Limits", Int, Smallest, nil},
+	{"image_edits", "Edits pictures", "Input and output", Bool, All, nil},
+	{"image_formats", "Picture formats", "Input and output", List, Common, []string{"png", "jpeg", "webp", "gif", "svg"}},
+	{"max_images", "Pictures in one request", "Limits", Int, Smallest, nil},
+	{"price_search", "$ per thousand searches", "Price", Num, Range, nil},
+	{"price_minute", "$ per minute of audio", "Price", Num, Range, nil},
+	{"price_characters", "$ per million characters", "Price", Num, Range, nil},
+	{"price_image", "$ per picture", "Price", Num, Range, nil},
 }
 
 var byKey = func() map[string]*Field {
@@ -154,6 +173,11 @@ func convert(f *Field, v any) (any, bool) {
 			}
 		default:
 			return nil, false
+		}
+		if f.Options == nil {
+			in = slices.DeleteFunc(slices.Clone(in), func(s string) bool { return s == "" })
+			slices.Sort(in)
+			return slices.Compact(in), len(in) > 0
 		}
 		out := []string{}
 		for _, o := range f.Options { // a fixed order, and only known values

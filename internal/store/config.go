@@ -40,7 +40,7 @@ type Endpoint struct {
 	Name    string            `json:"name"`
 	Kind    string            `json:"kind"`     // openai, anthropic, vllm, ... see upstream.Kinds
 	BaseURL string            `json:"base_url"` // up to and including the version, such as https://host/v1
-	Formats []dialect.Format  `json:"formats"`  // the APIs it serves, best first
+	Formats []dialect.Format  `json:"formats"`  // the language APIs it serves, best first
 	Auth    string            `json:"auth"`     // bearer, x-api-key, x-goog-api-key, none or agent
 	Hint    string            `json:"secret_hint"`
 	Headers map[string]string `json:"headers"`
@@ -52,6 +52,8 @@ type Endpoint struct {
 	// SaveEveryTurn keeps a copy of the cache after each reply, so that a crash
 	// doesn't lose it. The copy contains the prompt.
 	SaveEveryTurn bool `json:"save_every_turn"`
+	// Services are the other APIs it serves. Nil means that it was not looked up.
+	Services []caps.Service `json:"services"`
 }
 
 type Placement string
@@ -83,6 +85,7 @@ const (
 type LogicalModel struct {
 	ID          string     `json:"id"`
 	Aliases     []string   `json:"aliases"`
+	Type        caps.Type  `json:"type"` // empty means a language model
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
 	Placement   Placement  `json:"placement"`
@@ -91,7 +94,23 @@ type LogicalModel struct {
 	Window      Window     `json:"window"`       // empty means smallest
 	Members     []Member   `json:"members"`
 	Created     time.Time  `json:"created"`
+	// Reference is what the vectors of an embedding model look like. Members
+	// whose vectors differ never answer, because an index holding both finds
+	// the wrong things.
+	Reference *Reference `json:"reference"`
 }
+
+// Reference holds one model's vectors of the test texts.
+type Reference struct {
+	From    string    `json:"from"` // the model and endpoint they came from
+	At      time.Time `json:"at"`
+	Size    int       `json:"size"`    // numbers per vector
+	Vectors []byte    `json:"vectors"` // as 32-bit floats, one text after the other
+}
+
+// SameVectors is how alike two members' vectors of each test text have to be.
+// Quantizations of one model reach 0.995, and other models stay below 0.4.
+const SameVectors = 0.98
 
 // Room is how many requests the member takes at once, or 0 for any number.
 func (m *Member) Room() int {
@@ -116,7 +135,13 @@ type Member struct {
 	Reported      caps.Set       `json:"reported"`
 	Tested        caps.Set       `json:"tested"`
 	Override      caps.Set       `json:"override"`
+	// Match is how alike its vectors are to the reference, at worst. Nil means
+	// that they were not compared yet.
+	Match *float64 `json:"match"`
 }
+
+// Matches reports whether a member of an embedding model may answer.
+func (m *Member) Matches() bool { return m.Match != nil && *m.Match >= SameVectors }
 
 // Caps is everything known about the member, strongest source last.
 func (m *Member) Caps() caps.Set { return caps.Overlay(m.Catalog, m.Reported, m.Tested, m.Override) }
@@ -286,8 +311,13 @@ func (c *Config) Validate() error {
 		} else if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			bad("%s: the address must not contain a user name, query or fragment", e.Name)
 		}
-		if len(e.Formats) == 0 {
-			bad("%s: choose at least one API", e.Name)
+		if len(e.Formats)+len(e.Services) == 0 {
+			bad("%s offers nothing. Choose at least one API", e.Name)
+		}
+		for _, v := range e.Services {
+			if !slices.Contains(caps.Services, v) {
+				bad("%s: %q is not a known service", e.Name, v)
+			}
 		}
 		for _, f := range e.Formats {
 			if dialect.For(f) == nil {
@@ -295,7 +325,7 @@ func (c *Config) Validate() error {
 			}
 		}
 		if e.Kind == ClaudeCode || e.Auth == AgentLogin {
-			if e.Kind != ClaudeCode || e.Auth != AgentLogin || e.BaseURL != ClaudeCodeURL || !slices.Equal(e.Formats, []dialect.Format{dialect.Messages}) || e.Hint != "" || len(e.Headers) > 0 || e.CacheGroup != "" {
+			if e.Kind != ClaudeCode || e.Auth != AgentLogin || e.BaseURL != ClaudeCodeURL || !slices.Equal(e.Formats, []dialect.Format{dialect.Messages}) || len(e.Services) > 0 || e.Hint != "" || len(e.Headers) > 0 || e.CacheGroup != "" {
 				bad("%s: a Claude plan is used with Claude Code's own login, which goes unchanged to %s and is never stored. Only its name can be set", e.Name, ClaudeCodeURL)
 			}
 		} else if !slices.Contains([]string{"bearer", "x-api-key", "x-goog-api-key", "none"}, e.Auth) {
@@ -325,6 +355,9 @@ func (c *Config) Validate() error {
 			}
 			names[n] = true
 		}
+		if caps.InfoOf(m.Type) == nil {
+			bad("%s: %q is not a known type of model", m.ID, string(m.Type))
+		}
 		if !slices.Contains([]Placement{InOrder, ByLoad, Fastest, Cheapest}, m.Placement) {
 			bad("%s: %q is not a known placement", m.ID, m.Placement)
 		}
@@ -346,6 +379,12 @@ func (c *Config) Validate() error {
 			if e == nil {
 				bad("%s: a member points to an endpoint that does not exist", m.ID)
 				continue
+			}
+			if m.Type == caps.Language && len(e.Formats) == 0 {
+				bad("%s: %s offers no language API", m.ID, e.Name)
+			}
+			if m.Type != caps.Language && e.Auth == AgentLogin {
+				bad("%s: the Claude plan %s only serves language models", m.ID, e.Name)
 			}
 			if x.Model == "" {
 				bad("%s: the member on %s needs a model name", m.ID, e.Name)

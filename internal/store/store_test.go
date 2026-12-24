@@ -182,3 +182,31 @@ func TestLoginOfClaudeCodeStaysWithAnthropic(t *testing.T) {
 		}
 	}
 }
+
+func TestTypesOfModels(t *testing.T) {
+	good := func() *Config {
+		c := Default()
+		c.Endpoints = []Endpoint{
+			{ID: "e", Name: "own", Kind: "llamacpp", BaseURL: "http://x/v1", Auth: "none", Services: []caps.Service{caps.Embeddings}},
+			{ID: "p", Name: "plan", Kind: ClaudeCode, BaseURL: ClaudeCodeURL, Formats: []dialect.Format{dialect.Messages}, Auth: AgentLogin},
+		}
+		c.Models = []LogicalModel{{ID: "embed", Type: caps.Embedding, Placement: InOrder, Stickiness: NotSticky, Members: []Member{{ID: "m", EndpointID: "e", Model: "bge"}}}}
+		return c
+	}
+	if err := good().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for want, change := range map[string]func(*Config){
+		"offers no language API":      func(c *Config) { c.Models[0].Type = caps.Language },
+		"not a known type":            func(c *Config) { c.Models[0].Type = "smell" },
+		"only serves language models": func(c *Config) { c.Models[0].Members[0].EndpointID = "p" },
+		"offers nothing":              func(c *Config) { c.Endpoints[0].Services = nil },
+		"is not a known service":      func(c *Config) { c.Endpoints[0].Services = []caps.Service{"laundry"} },
+	} {
+		c := good()
+		change(c)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+	}
+}

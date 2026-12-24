@@ -12,6 +12,7 @@ var effortHelp = map[string]string{
 // Codex would use them in place of its own.
 func CodexCatalog(entries []Entry) []byte {
 	models := []obj{}
+	entries = slices.DeleteFunc(slices.Clone(entries), func(e Entry) bool { return e.Type != Language })
 	for i, e := range entries {
 		m := e.Merged
 		levels, usual := []obj{}, any(nil)

@@ -26,15 +26,22 @@ type Merged struct {
 	Unknown map[string][]string `json:"unknown"`
 }
 
-// Merge combines members. With largest, the context window is that of the
-// largest member instead of the smallest.
-func Merge(members []Named, largest bool) Merged {
+// Merge combines the members of a language model. With largest, the context
+// window is that of the largest member instead of the smallest.
+func Merge(members []Named, largest bool) Merged { return MergeAs(Language, members, largest) }
+
+// MergeAs combines the members of a model of any type.
+func MergeAs(t Type, members []Named, largest bool) Merged {
 	m := Merged{Values: map[string]any{}, LimitedBy: map[string][]string{}, Unknown: map[string][]string{}}
 	if len(members) == 0 {
 		return m
 	}
-	for i := range Fields {
-		f := Fields[i]
+	info := InfoOf(t)
+	if info == nil {
+		return m
+	}
+	for _, k := range info.Fields {
+		f := *Lookup(k)
 		if largest && f.Key == "context_window" {
 			f.Rule = Largest
 		}
@@ -98,8 +105,16 @@ func (m *Merged) field(f *Field, members []Named) {
 		if !complete {
 			return
 		}
-		out := []string{}
-		for _, o := range f.Options {
+		out, options := []string{}, f.Options
+		if options == nil {
+			for _, x := range known {
+				l, _ := x.Set.List(f.Key)
+				options = append(options, l...)
+			}
+			slices.Sort(options)
+			options = slices.Compact(options)
+		}
+		for _, o := range options {
 			missing := 0
 			for _, x := range known {
 				if x.Set.Lacks(f.Key, o) {

@@ -24,6 +24,7 @@ type MemberInfo struct {
 // Entry is one logical model as agents see it.
 type Entry struct {
 	ID          string
+	Type        Type
 	AliasOf     string // set when this entry is another name for a model
 	Aliases     []string
 	Name        string
@@ -60,17 +61,18 @@ func (e Entry) entry() obj {
 	if name == "" {
 		name = e.ID
 	}
+	info := InfoOf(e.Type)
 	detail := obj{
-		"description": e.Description, "aliases": append([]string{}, e.Aliases...), "alias_of": nil,
-		"apis":       []string{"responses", "messages", "chat_completions"},
+		"type": e.Type.String(), "description": e.Description, "aliases": append([]string{}, e.Aliases...), "alias_of": nil,
+		"apis":       info.APIs,
 		"limited_by": m.LimitedBy, "unknown": m.Unknown, "live": e.Live, "members": e.Members,
 		"members_ready": e.Ready,
 	}
 	if e.AliasOf != "" {
 		detail["alias_of"] = e.AliasOf
 	}
-	for _, f := range Fields {
-		detail[f.Key] = m.Values[f.Key]
+	for _, k := range info.Fields {
+		detail[k] = m.Values[k]
 	}
 	return obj{
 		"id": e.ID, "object": "model", "type": "model", "owned_by": "derby2", "display_name": name,
