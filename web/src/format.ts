@@ -1,0 +1,51 @@
+import type { Field, Status } from './api';
+
+const plain = new Intl.NumberFormat('en-US');
+const short = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+export const num = (n: number) => plain.format(n);
+export const compact = (n: number) => (Math.abs(n) < 10_000 ? plain.format(Math.round(n)) : short.format(n));
+export const percent = (n: number) => `${Math.round(n * 100)}%`;
+export const money = (n: number) => (n === 0 ? '$0' : n < 0.01 ? `$${n.toPrecision(2)}` : `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+export const ms = (n: number) => (n <= 0 ? '' : n < 1000 ? `${Math.round(n)} ms` : n < 60_000 ? `${(n / 1000).toFixed(1)} s` : `${Math.floor(n / 60_000)} min ${Math.round((n % 60_000) / 1000)} s`);
+export const count = (n: number, one: string, many = one + 's') => `${num(n)} ${n === 1 ? one : many}`;
+
+export function until(t: string, now: number) {
+  const s = Math.max(0, Math.round((Date.parse(t) - now) / 1000));
+  if (s < 3600) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  if (s < 86_400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return count(Math.round(s / 86_400), 'day');
+}
+export function ago(t: string, now = Date.now()) {
+  const s = Math.max(0, Math.round((now - Date.parse(t)) / 1000));
+  if (s < 10) return 'just now';
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+export const clock = (t: string) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+export const moment = (t: string) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+export const reasons: Record<string, string> = {
+  rate_limit: 'Rate limited', quota: 'Credit or quota used up', overloaded: 'Overloaded', auth: 'Key rejected', not_found: 'Model not found',
+  unreachable: 'Can’t be reached', no_first_token: 'Too slow to start', stalled: 'Stopped midway', server_error: 'Server error',
+  too_long: 'Conversation too long', policy: 'Refused by the provider', reasoning_rejected: 'Earlier reasoning refused',
+  bad_request: 'Request not accepted', all_resting: 'No member available', denied: 'API key refused', limited: 'Key limit reached',
+  loop: 'Stopped, going in circles', agent_left: 'Agent hung up',
+};
+export const reason = (c: string) => reasons[c] ?? c;
+
+export const formats: Record<string, string> = { chat: 'Chat Completions', responses: 'Responses', messages: 'Anthropic Messages', gemini: 'Gemini' };
+export const sources: Record<string, string> = { catalog: 'models.dev', reported: 'the endpoint', tested: 'a live test', override: 'your own value' };
+
+export function show(f: Field, v: unknown): string {
+  if (v === undefined || v === null) return 'unknown';
+  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  if (Array.isArray(v)) return v.length ? v.join(', ') : 'none';
+  if (typeof v === 'object' && 'min' in v && 'max' in v) return v.min === v.max ? String(v.min) : `${v.min} to ${v.max}`;
+  if (typeof v === 'number') return f.kind === 'int' ? num(v) : String(v);
+  return String(v);
+}
+
+/** One line on why a member is not serving, without its countdown. */
+export const trouble = (s: Status) => (s.state === 'off' && !s.class ? 'Switched off' : s.state === 'testing' && !s.class ? 'Checking' : reason(s.class));

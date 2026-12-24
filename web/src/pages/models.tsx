@@ -1,0 +1,334 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState, type FormEvent } from 'react';
+import { call, enc, get, known, useAction, type Fact, type Field as CapField, type Found, type Member, type Model, type Test, type View } from '../api';
+import { compact, count, formats, ms, num, percent, show, sources } from '../format';
+import { RequestTable } from './traffic';
+import { A, Button, Check, Condition, Confirm, Copy, Dialog, Empty, Field, Icon, Input, NumberInput, Page, Problem, Runner, Runners, Select, go, useShared } from '../ui';
+import type { Request } from '../api';
+
+const idShape = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+
+/** Lists what an endpoint offers, with a filter, and lets you pick one. */
+export function Offers({ endpoint, chosen, onChoose }: { endpoint: string; chosen: string; onChoose: (id: string) => void }) {
+  const [filter, setFilter] = useState('');
+  const { data, error, isFetching } = useQuery({ queryKey: ['offers', endpoint], queryFn: get<{ models: Found[] }>(`/endpoints/${endpoint}/models`), enabled: !!endpoint, staleTime: 60_000 });
+  const all = data?.models ?? [];
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = all.filter((m) => words.every((w) => m.id.toLowerCase().includes(w) || m.name.toLowerCase().includes(w)));
+  return (
+    <div className="offers">
+      <Input label="The endpoint’s model" value={filter} onChange={(v) => { setFilter(v); }} placeholder={all.length ? `Search ${count(all.length, 'model')}` : 'Type its name'} />
+      {isFetching && !data && <p className="hint">Asking the endpoint for its models.</p>}
+      {error && <p className="hint">The endpoint did not list its models: {error.message} You can type the exact name instead.</p>}
+      <div className="picks" role="group" aria-label="Models">
+        {hits.slice(0, 60).map((m) => {
+          const size = m.reported.context_window?.v;
+          return <button key={m.id} type="button" aria-pressed={m.id === chosen} onClick={() => onChoose(m.id)}><span className="mono">{m.id}</span>{typeof size === 'number' && <span className="faint num">{compact(size)} context</span>}</button>;
+        })}
+        {filter.trim() && !all.some((m) => m.id === filter.trim()) && <button type="button" aria-pressed={chosen === filter.trim()} onClick={() => onChoose(filter.trim())}>Use “<span className="mono">{filter.trim()}</span>” as typed</button>}
+      </div>
+      {hits.length > 60 && <p className="hint">{num(hits.length - 60)} more. Search to narrow the list.</p>}
+    </div>
+  );
+}
+
+export const newMember = (endpoint_id: string, model: string) => ({ endpoint_id, model, enabled: true });
+
+function EndpointChoice({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { state } = useShared();
+  return <Select label="Endpoint" value={value} onChange={onChange} options={state.endpoints.map((e) => [e.id, e.name])} />;
+}
+
+export function NewModel({ onClose, endpoint, offer }: { onClose: () => void; endpoint?: string; offer?: string }) {
+  const { state } = useShared();
+  const { busy, error, setError, run } = useAction();
+  const [id, setId] = useState(''), [ep, setEp] = useState(endpoint ?? state.endpoints[0]?.id ?? ''), [pick, setPick] = useState(offer ?? '');
+  if (!state.endpoints.length) return <Dialog title="Make a model" onClose={onClose}><div className="body"><p>A model needs an endpoint that serves it. Add one first.</p></div><footer><A to="/endpoints?add" className="button main">Add endpoint</A></footer></Dialog>;
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!idShape.test(id)) return setError('Use letters, digits and . _ : / - in the name.');
+    if (!pick) return setError('Choose the endpoint’s model that will serve it.');
+    if (await run(() => call('POST', '/models', { id, placement: 'order', stickiness: 'cache', hold_seconds: 30, members: [newMember(ep, pick)] }))) go(`/models/${enc(id)}`);
+  };
+  return (
+    <Dialog title="Make a model" onClose={onClose}>
+      <form onSubmit={submit}><div className="body">
+        <Input label="Name your agents will use" value={id} onChange={setId} autoFocus required placeholder="coder" hint="Agents send this as the model. You can move it to other endpoints later without telling them." />
+        <EndpointChoice value={ep} onChange={(v) => { setEp(v); setPick(''); }} />
+        {offer && ep === endpoint ? <p>Served by <span className="mono">{offer}</span>.</p> : <Offers endpoint={ep} chosen={pick} onChoose={setPick} />}
+        <Problem>{error}</Problem>
+      </div><footer><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={busy}>Make model</Button></footer></form>
+    </Dialog>
+  );
+}
+
+export function Models({ add }: { add: boolean }) {
+  const { state } = useShared();
+  const [adding, setAdding] = useState(add);
+  return (
+    <Page title="Models" intro="Each one is a name your agents call, and the endpoints that can answer it." actions={<Button kind="main" onClick={() => setAdding(true)}>Make model</Button>}>
+      {adding && <NewModel onClose={() => setAdding(false)} />}
+      {!state.models.length ? <Empty title="No models yet"><p>Make one to give your agents something to call.</p></Empty> : (
+        <div className="scroll"><table>
+          <thead><tr><th>Name</th><th>Members in order</th><th className="r">Ready</th><th className="r wide">Context</th><th className="r wide">Conversations</th></tr></thead>
+          <tbody>{state.models.map((m) => {
+            const v = state.merged[m.id];
+            return (
+              <tr key={m.id}>
+                <td><A to={`/models/${enc(m.id)}`} className="title">{m.id}</A>{m.aliases.length > 0 && <span className="sub">also {m.aliases.join(', ')}</span>}</td>
+                <td><Runners model={m} /></td>
+                <td className="r">{v?.ready ?? 0} of {m.members.length}</td>
+                <td className="r wide">{typeof v?.values.context_window === 'number' ? num(v.values.context_window) : <span className="faint">unknown</span>}</td>
+                <td className="r wide">{num(m.members.reduce((n, x) => n + (state.status[x.id]?.conversations ?? 0), 0))}</td>
+              </tr>
+            );
+          })}</tbody>
+        </table></div>
+      )}
+    </Page>
+  );
+}
+
+const placements: [string, string, string][] = [
+  ['order', 'In your order', 'New conversations go to the first member that is ready.'],
+  ['load', 'Spread by load', 'New conversations go to the member with the fewest running requests.'],
+  ['fastest', 'Fastest', 'New conversations go to the member with the quickest first token lately.'],
+  ['cheapest', 'Cheapest', 'New conversations go to the member with the lowest price.'],
+];
+const stickiness: [string, string, string][] = [
+  ['cache', 'While its cache is warm', 'A conversation stays until the provider has probably forgotten its prompt, then goes back to your first choice.'],
+  ['session', 'Until it ends', 'A conversation only moves when its member fails.'],
+  ['none', 'Not at all', 'Every request is placed afresh. Prompt caches are rarely reused.'],
+];
+
+export function ModelPage({ id }: { id: string }) {
+  const { state } = useShared();
+  const { busy, error, run } = useAction();
+  const [dialog, setDialog] = useState<'' | 'member' | 'edit' | 'delete'>(''), [editing, setEditing] = useState('');
+  const model = state.models.find((m) => m.id === id);
+  if (!model) return <Page title="No such model"><p><A to="/models">See all models</A></p></Page>;
+  const save = (change: Partial<Model>) => run(() => call('PUT', `/models/${enc(id)}`, { ...model, ...change }));
+  const swap = (i: number, j: number) => {
+    const l = [...model.members];
+    [l[i], l[j]] = [l[j]!, l[i]!];
+    void save({ members: l });
+  };
+  const ready = state.merged[id]?.ready ?? 0;
+  const member = model.members.find((m) => m.id === editing);
+
+  return (
+    <Page title={<span className="modelname">{model.id}</span>}
+      intro={<>{model.description && <>{model.description} </>}{count(model.members.length, 'member')}, {ready} ready.{model.aliases.length > 0 && <> Agents can also call it <span className="mono">{model.aliases.join(', ')}</span>.</>}</>}
+      actions={<><Copy text={model.id} label="Copy name" /><Button onClick={() => setDialog('edit')}>Edit</Button></>}>
+      <Problem>{error}</Problem>
+      <section>
+        <div className="heading"><h2>Members</h2><Button kind="main" onClick={() => setDialog('member')}>Add member</Button></div>
+        {!model.members.length ? <Empty title="Nobody serves this model yet"><p>Add a member so agents get an answer.</p></Empty> : (
+          <div className="scroll"><table className="card">
+            <thead><tr><th className="order">Order</th><th>Member</th><th>Condition</th><th className="r">Running</th><th className="r wide">Conversations</th><th className="r wide">First token</th><th className="r wide">Tokens/s</th><th className="r wide">From cache</th><th><span className="hidden">Actions</span></th></tr></thead>
+            <tbody>{model.members.map((m, i) => {
+              const s = state.status[m.id], e = state.endpoints.find((x) => x.id === m.endpoint_id);
+              return (
+                <tr key={m.id} className={m.enabled && e?.enabled ? '' : 'faded'}>
+                  <td className="order"><span className="cloth">{i + 1}</span>
+                    <span className="nudge"><button type="button" disabled={busy || i === 0} onClick={() => swap(i, i - 1)} aria-label={`Move ${e?.name} up`}><Icon name="up" /></button><button type="button" disabled={busy || i === model.members.length - 1} onClick={() => swap(i, i + 1)} aria-label={`Move ${e?.name} down`}><Icon name="down" /></button></span></td>
+                  <td><Runner endpoint={e} sub={<span className="mono">{m.model}</span>} dim={s?.state !== 'ready'} /></td>
+                  <td className="state"><Condition s={s} /></td>
+                  <td className="r busy">{num(s?.active ?? 0)}{m.max_concurrent > 0 && <span className="faint"> of {m.max_concurrent}</span>}</td>
+                  <td className="r wide">{num(s?.conversations ?? 0)}</td>
+                  <td className="r wide">{s?.first_token_ms ? ms(s.first_token_ms) : <None />}</td>
+                  <td className="r wide">{s?.tokens_per_second ? num(Math.round(s.tokens_per_second)) : <None />}</td>
+                  <td className="r wide">{s?.measured ? percent(s.cache_hit_rate) : <None />}</td>
+                  <td className="r"><Button onClick={() => setEditing(m.id)} aria-label={`Settings for ${e?.name}`}>Settings</Button></td>
+                </tr>
+              );
+            })}</tbody>
+          </table></div>
+        )}
+      </section>
+      <section>
+        <h2>Routing</h2>
+        <div className="grid">
+          <Select label="Where new conversations go" value={model.placement} onChange={(v) => save({ placement: v })} options={placements.map(([v, t]) => [v, t])} hint={placements.find((p) => p[0] === model.placement)?.[2]} />
+          <Select label="How long they stay there" value={model.stickiness} onChange={(v) => save({ stickiness: v })} options={stickiness.map(([v, t]) => [v, t])} hint={stickiness.find((p) => p[0] === model.stickiness)?.[2]} />
+          <Select label="When every member is resting" value={String(model.hold_seconds)} onChange={(v) => save({ hold_seconds: Number(v) })} hint="Agents wait this long if a member will be back by then. Otherwise they get an error that says when to try again."
+            options={[...new Set([0, 10, 30, 60, 120, model.hold_seconds])].sort((a, b) => a - b).map((n) => [String(n), n ? `Wait up to ${n} s` : 'Answer with an error at once'])} />
+        </div>
+      </section>
+      {model.members.length > 0 && <Told model={model} />}
+      <Recent model={id} />
+
+      {dialog === 'member' && <AddMember model={model} onClose={() => setDialog('')} />}
+      {dialog === 'edit' && <EditModel model={model} onClose={() => setDialog('')} onDelete={() => setDialog('delete')} />}
+      {dialog === 'delete' && <Confirm title={`Delete ${id}?`} action="Delete model" busy={busy} error={error} onClose={() => setDialog('')} onConfirm={async () => { if (await run(() => call('DELETE', `/models/${enc(id)}`))) go('/models'); }}><p>Agents that call it will get an error. Its endpoints and past requests stay.</p></Confirm>}
+      {member && <MemberSettings model={model} member={member} onClose={() => setEditing('')} />}
+    </Page>
+  );
+}
+const None = () => <span className="faint">none yet</span>;
+
+/** The capability table: what is advertised, and which member sets each limit. */
+function Told({ model }: { model: Model }) {
+  const { state, silks } = useShared();
+  void silks;
+  const [out, setOut] = useState<string[]>([]);
+  const [all, setAll] = useState(false);
+  const leave = out.filter((x) => model.members.some((m) => m.id === x));
+  const { data } = useQuery({ queryKey: ['preview', model.id, leave.join(), state.now], queryFn: () => call<View>('POST', '/preview', { model: model.id, leave_out: leave }), enabled: leave.length > 0, placeholderData: (p) => p });
+  const now = state.merged[model.id]!, view = leave.length && data ? data : now;
+  const name = (m: Member) => state.endpoints.find((e) => e.id === m.endpoint_id)?.name ?? 'Removed';
+  const facts = new Map(model.members.map((m) => [m.id, known(m)]));
+  const main = ['context_window', 'max_output_tokens', 'input_modalities', 'tools', 'parallel_tool_calls', 'structured_output', 'reasoning', 'reasoning_efforts', 'prompt_cache', 'price_input', 'price_output'];
+  const rows = state.fields.filter((f) => (all || main.includes(f.key)) && (all || now.values[f.key] !== undefined || model.members.some((m) => facts.get(m.id)![f.key])));
+  let group = '';
+  return (
+    <section>
+      <div className="heading"><h2>What agents are told</h2><Button kind="quiet" onClick={() => setAll(!all)}>{all ? 'Show the main ones' : `Show all ${state.fields.length}`}</Button></div>
+      <p className="hint">Only what holds for every member is advertised. Untick a member to see what would change without it. Nothing is saved.</p>
+      <div className="scroll"><table className="caps">
+        <thead><tr><th scope="col">Capability</th><th scope="col" className={leave.length ? 'told trial' : 'told'}>{leave.length ? 'Would advertise' : 'Advertised'}</th>
+          {model.members.map((m) => {
+            const e = state.endpoints.find((x) => x.id === m.endpoint_id);
+            return <th scope="col" key={m.id}><label className="pick"><input type="checkbox" checked={!leave.includes(m.id)} onChange={(ev) => setOut(ev.target.checked ? leave.filter((x) => x !== m.id) : [...leave, m.id])} /><Runner endpoint={e} dim={leave.includes(m.id)} /></label></th>;
+          })}</tr></thead>
+        <tbody>{rows.map((f) => {
+          const value = view.values[f.key], before = now.values[f.key];
+          const changed = leave.length > 0 && JSON.stringify(value) !== JSON.stringify(before);
+          const head = all && f.group !== group ? (group = f.group) : '';
+          return [
+            head && <tr key={'g' + head} className="group"><th scope="rowgroup" colSpan={2 + model.members.length}>{head}</th></tr>,
+            <tr key={f.key}>
+              <th scope="row">{f.label}</th>
+              <td className={changed ? 'told changed' : 'told'}>{value === undefined ? <span className="faint">not advertised</span> : show(f, value)}{changed && <span className="sub">now {before === undefined ? 'not advertised' : show(f, before)}</span>}</td>
+              {model.members.map((m) => {
+                const x = facts.get(m.id)![f.key], limits = model.members.length > 1 && !leave.includes(m.id) && view.limited_by[f.key]?.includes(name(m));
+                return <td key={m.id} className={leave.includes(m.id) ? 'faint' : ''} title={x && `From ${sources[x.source]}`}>{x ? show(f, x.v) : <span className="faint">unknown</span>}{limits && <Icon name="limit" label="sets the limit" />}</td>;
+              })}
+            </tr>,
+          ];
+        })}</tbody>
+      </table></div>
+      <p className="hint key"><Icon name="limit" /> This member sets the limit.</p>
+    </section>
+  );
+}
+
+function Recent({ model }: { model: string }) {
+  const { data } = useQuery({ queryKey: ['requests', 'model', model], queryFn: get<{ requests: Request[] }>(`/requests?limit=10&model=${enc(model)}`) });
+  return (
+    <section>
+      <div className="heading"><h2>Latest requests</h2><A to={`/traffic?model=${enc(model)}`}>See all</A></div>
+      {data && (data.requests.length ? <RequestTable list={data.requests} without="model" /> : <p className="hint">Nothing has called this model yet.</p>)}
+    </section>
+  );
+}
+
+function AddMember({ model, onClose }: { model: Model; onClose: () => void }) {
+  const { state } = useShared();
+  const { busy, error, setError, run } = useAction();
+  const unused = state.endpoints.find((e) => !model.members.some((m) => m.endpoint_id === e.id));
+  const [ep, setEp] = useState((unused ?? state.endpoints[0])?.id ?? ''), [pick, setPick] = useState('');
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pick) return setError('Choose a model first.');
+    if (await run(() => call('PUT', `/models/${enc(model.id)}`, { ...model, members: [...model.members, newMember(ep, pick)] }))) onClose();
+  };
+  return (
+    <Dialog title={`Add a member to ${model.id}`} onClose={onClose}>
+      <form onSubmit={submit}><div className="body">
+        <p>Choose the same model at another endpoint. Conversations can then move there when a member fails.</p>
+        <EndpointChoice value={ep} onChange={(v) => { setEp(v); setPick(''); }} />
+        <Offers endpoint={ep} chosen={pick} onChoose={setPick} />
+        <Problem>{error}</Problem>
+      </div><footer><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={busy}>Add member</Button></footer></form>
+    </Dialog>
+  );
+}
+
+function EditModel({ model, onClose, onDelete }: { model: Model; onClose: () => void; onDelete: () => void }) {
+  const { busy, error, setError, run } = useAction();
+  const [id, setId] = useState(model.id), [aliases, setAliases] = useState(model.aliases.join(', ')), [description, setDescription] = useState(model.description);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const list = aliases.split(/[\s,]+/).filter(Boolean);
+    if (![id, ...list].every((x) => idShape.test(x))) return setError('Use letters, digits and . _ : / - in names.');
+    if (await run(() => call('PUT', `/models/${enc(model.id)}`, { ...model, id, aliases: list, description }))) { onClose(); if (id !== model.id) go(`/models/${enc(id)}`); }
+  };
+  return (
+    <Dialog title={`Edit ${model.id}`} onClose={onClose}>
+      <form onSubmit={submit}><div className="body">
+        <Input label="Name your agents use" value={id} onChange={setId} required hint={id !== model.id ? 'Agents that use the old name will get an error. Add it as another name to keep them working.' : undefined} />
+        <Input label="Other names" value={aliases} onChange={setAliases} placeholder="claude-coder, gpt-coder" hint="Separate them with commas. Claude Code’s model picker only shows names that contain “claude” or “anthropic”." />
+        <Input label="Description" value={description} onChange={setDescription} spellCheck hint="Agents see it in the model list." />
+        <Problem>{error}</Problem>
+      </div><footer><Button kind="danger" className="far" onClick={onDelete}>Delete model</Button><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={busy}>Save changes</Button></footer></form>
+    </Dialog>
+  );
+}
+
+const testNames: Record<string, string> = { yes: 'works', no: 'does not work', unclear: 'unclear' };
+
+function MemberSettings({ model, member, onClose }: { model: Model; member: Member; onClose: () => void }) {
+  const { state } = useShared();
+  const qc = useQueryClient();
+  const { busy, error, run } = useAction();
+  const test = useAction();
+  const e = state.endpoints.find((x) => x.id === member.endpoint_id), s = state.status[member.id];
+  const [m, setM] = useState(member);
+  const [result, setResult] = useState<{ works: boolean; problem?: string; tests: Test[] }>();
+  useEffect(() => { setM((x) => ({ ...x, catalog: member.catalog, reported: member.reported, tested: member.tested, rejects: member.rejects })); }, [member]);
+  const set = (c: Partial<Member>) => setM({ ...m, ...c });
+  const put = async (members: Member[]) => { if (await run(() => call('PUT', `/models/${enc(model.id)}`, { ...model, members }))) { void qc.invalidateQueries({ queryKey: ['preview'] }); onClose(); } };
+  const below = { ...m.catalog, ...m.reported, ...m.tested };
+  const timer = (k: keyof Member['timers'], label: string, hint: string) => <NumberInput label={`${label}, seconds`} value={m.timers[k]} onChange={(v) => set({ timers: { ...m.timers, [k]: v } })} placeholder={String(state.timers[k])} hint={hint} />;
+  return (
+    <Dialog wide title={<Runner endpoint={e} sub={<span className="mono">{member.model}</span>} />} onClose={onClose}>
+      <div className="body">
+        <div className="bar"><Condition s={s} detail />
+          <Button busy={test.busy} onClick={async () => setResult(await test.run(() => call('POST', `/members/${member.id}/test`)))}>{test.busy ? 'Testing, up to a minute' : 'Test it now'}</Button></div>
+        <Problem>{test.error || (result && !result.works && result.problem)}</Problem>
+        {result?.works && <ul className="tests" aria-label="Test results">{result.tests.map((t) => <li key={t.name} className={t.result}><Icon name={t.result === 'yes' ? 'check' : t.result === 'no' ? 'stop' : 'look'} /><span>{t.name} {testNames[t.result]}{t.detail && <span className="sub">{t.detail}</span>}</span></li>)}</ul>}
+        {(m.rejects.length > 0 || (s?.learned.length ?? 0) > 0) && <p className="hint">Settings it does not accept, which the router leaves out: <span className="mono">{[...new Set([...m.rejects, ...(s?.learned ?? [])])].join(', ')}</span></p>}
+
+        <Check label="Use this member" checked={m.enabled} onChange={(v) => set({ enabled: v })} hint="Untick it to stop sending requests here. Running replies finish." />
+        <div className="grid">
+          <NumberInput label="Requests at the same time" value={m.max_concurrent} onChange={(v) => set({ max_concurrent: v })} placeholder="No limit" hint="More than this go to other members." />
+          <Select label="API to use" value={m.format} onChange={(v) => set({ format: v as Member['format'] })} hint="Automatic avoids translating when the member speaks the agent’s API." options={[['', 'Automatic'], ...(e?.formats ?? []).map((f): [string, string] => [f, formats[f] ?? f])]} />
+        </div>
+        <h3>Waiting times</h3>
+        <div className="grid">
+          {timer('connect', 'Connecting', 'Then the next member is tried.')}
+          {timer('first_token', 'First token', 'Raise it for slow servers with long prompts.')}
+          {timer('thinking', 'Silent thinking', 'For models that reason without showing it.')}
+          {timer('gap', 'Between tokens', 'Longer silence counts as a stall.')}
+        </div>
+        <details><summary>Correct what is known about it</summary>
+          <p className="hint">Your values win over everything else. Leave a field empty to use what was found.</p>
+          <div className="grid">{state.fields.map((f) => <Override key={f.key} field={f} fact={m.override[f.key]} below={below[f.key]} onChange={(v) => {
+            const o = { ...m.override };
+            if (v === undefined) delete o[f.key]; else o[f.key] = { v, source: 'override' };
+            set({ override: o });
+          }} />)}</div>
+        </details>
+        <Problem>{error}</Problem>
+      </div>
+      <footer><Button kind="danger" className="far" busy={busy} onClick={() => put(model.members.filter((x) => x.id !== m.id))}>Remove from {model.id}</Button><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} onClick={() => put(model.members.map((x) => (x.id === m.id ? m : x)))}>Save changes</Button></footer>
+    </Dialog>
+  );
+}
+
+function Override({ field, fact, below, onChange }: { field: CapField; fact?: Fact; below?: Fact; onChange: (v: unknown) => void }) {
+  const found = below ? `${show(field, below.v)}, from ${sources[below.source]}` : 'unknown';
+  const initial = fact === undefined ? '' : Array.isArray(fact.v) ? fact.v.join(', ') : String(fact.v);
+  const [text, setText] = useState(initial);
+  const set = (t: string) => {
+    setText(t);
+    const v = t.trim();
+    if (!v) onChange(undefined);
+    else if (field.kind === 'list') onChange(v.split(/[\s,]+/).filter(Boolean));
+    else if (field.kind === 'int' || field.kind === 'number') { const n = Number(v.replace(/[,_\s]/g, '')); if (Number.isFinite(n)) onChange(n); }
+    else onChange(v);
+  };
+  if (field.kind === 'bool') return <Select label={field.label} value={initial} onChange={(v) => onChange(v === '' ? undefined : v === 'true')} options={[['', `As found: ${below ? show(field, below.v) : 'unknown'}`], ['true', 'Yes'], ['false', 'No']]} />;
+  return <Field label={field.label} hint={field.options ? `Any of: ${field.options.join(', ')}` : undefined}>{(id, h) => <input id={id} aria-describedby={h} value={text} placeholder={found} onChange={(e) => set(e.target.value)} />}</Field>;
+}

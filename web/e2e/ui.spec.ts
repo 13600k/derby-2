@@ -1,0 +1,135 @@
+import { join } from 'node:path';
+import { expect, password, populate, signIn, test } from './rig';
+
+test('from first start to an answered request', async ({ page, rig }) => {
+  await page.goto(rig.admin);
+  await expect(page.getByRole('heading', { name: 'Set up derby-2' })).toBeVisible();
+  await page.getByLabel('Setup code').fill(rig.code.toLowerCase());
+  await page.getByLabel('Choose a password').fill(password);
+  await page.getByLabel('The same password again').fill(password);
+  await page.getByRole('button', { name: 'Set password' }).click();
+
+  await page.getByRole('link', { name: 'Add endpoint' }).click();
+  await page.getByLabel('Provider').selectOption({ label: 'My own server, or another address' });
+  await page.getByLabel('Address').fill(rig.fakes[0]!);
+  await page.getByRole('button', { name: 'Look it up' }).click();
+  await expect(page.getByText('with 2 models')).toBeVisible();
+  await page.getByLabel('Name').fill('Test box');
+  await page.getByRole('button', { name: 'Add endpoint' }).last().click();
+
+  await expect(page.getByRole('heading', { name: 'Test box' })).toBeVisible();
+  await page.getByRole('button', { name: /^ok/ }).click();
+  await page.getByLabel('Name your agents will use').fill('team/coder');
+  await page.getByRole('button', { name: 'Make model' }).click();
+  await expect(page.getByRole('heading', { name: 'team/coder' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Settings for Test box' }).click();
+  await page.getByRole('button', { name: 'Test it now' }).click();
+  await expect(page.getByRole('list', { name: 'Test results' })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Close' }).click();
+
+  await page.getByRole('link', { name: 'API keys' }).click();
+  await page.getByRole('button', { name: 'Create key' }).click();
+  await page.getByLabel('Name').fill('Laptop');
+  await page.getByRole('button', { name: 'Create key' }).last().click();
+  const key = (await page.locator('.secret code').textContent())!;
+  expect(key).toMatch(/^d2_/);
+  await page.getByRole('button', { name: 'Copy key' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(key);
+  await expect(page.locator('pre')).toContainText('ANTHROPIC_MODEL=team/coder');
+  await page.getByRole('button', { name: 'Done' }).click();
+
+  await page.getByRole('link', { name: 'Traffic' }).click();
+  await expect(page.getByText('Nothing here yet')).toBeVisible();
+  expect((await rig.ask(key, { model: 'team/coder', messages: [{ role: 'user', content: '<img src=x onerror=alert(1)>' }] }, { 'user-agent': '<b>bold</b>/1' })).status).toBe(200);
+  await expect(page.getByRole('row', { name: /team\/coder.*Test box.*Answered/ })).toBeVisible(); // it arrives without a reload
+  expect(await page.locator('main b').count()).toBe(0);
+
+  await page.getByRole('link', { name: 'API keys' }).click();
+  await page.getByRole('button', { name: 'Revoke' }).click();
+  await page.getByRole('button', { name: 'Revoke key' }).click();
+  await expect(page.getByText(/^Revoked/)).toBeVisible();
+  expect((await rig.ask(key, { model: 'team/coder', messages: [{ role: 'user', content: 'Hi' }] })).status).toBe(401);
+});
+
+test('a model page answers who serves and what is promised', async ({ page, rig }) => {
+  await populate(rig);
+  await signIn(page, rig);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('need');
+  await page.getByRole('link', { name: 'coder', exact: true }).click();
+  const row = (name: string) => page.getByRole('row', { name });
+  await expect(row('Anthropic key').first()).toContainText('Rate limited, back in 1:');
+  await expect(row('OpenRouter').first()).toContainText('Credit or quota used up');
+  await expect(row('Context window')).toContainText('131,072');
+  await page.getByRole('checkbox', { name: /GPU box/ }).uncheck();
+  await page.getByRole('checkbox', { name: /Mac mini/ }).uncheck();
+  await expect(row('Context window').getByRole('cell').first()).toContainText('200,000');
+  await expect(row('Accepts').getByRole('cell').first()).toContainText('text, image');
+
+  // By keyboard alone: put the third member first, change its limit, and leave.
+  await page.getByRole('button', { name: 'Move GPU box, vLLM up' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('table.card tbody tr').nth(1)).toContainText('GPU box');
+  await page.getByRole('button', { name: 'Settings for GPU box, vLLM' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByLabel('Requests at the same time').focus();
+  await page.keyboard.type('4');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Settings for GPU box, vLLM' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.getByLabel('Requests at the same time').fill('4');
+  await page.getByRole('button', { name: 'Save changes' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(row('GPU box').first()).toContainText('0 of 4');
+});
+
+const pages: [string, string][] = [['overview', '/'], ['models', '/models'], ['model', '/models/coder'], ['endpoints', '/endpoints'], ['traffic', '/traffic'], ['conversations', '/traffic?view=sessions'], ['guards', '/guards'], ['keys', '/keys'], ['settings', '/settings']];
+
+for (const [size, width] of [['wide', 1440], ['phone', 390]] as const) for (const scheme of ['light', 'dark'] as const) {
+  test(`pages fit: ${size}, ${scheme}`, async ({ page, rig }) => {
+    const { eps } = await populate(rig);
+    await page.setViewportSize({ width, height: size === 'phone' ? 844 : 900 });
+    await page.emulateMedia({ colorScheme: scheme });
+    const shot = (name: string) => page.screenshot({ path: join(import.meta.dirname, `../../test-results/shots/${name}-${size}-${scheme}.png`), fullPage: !name.startsWith('dialog') });
+    await page.goto(rig.admin);
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    await shot('signin');
+    await signIn(page, rig);
+    for (const [name, path] of [...pages, ['endpoint', `/endpoints/${eps[1]}`] as [string, string]]) {
+      await page.goto(rig.admin + path);
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForTimeout(250);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} scrolls sideways`).toBe(true);
+      if (size === 'phone') { // everything but the comparison table must fit without sideways scrolling
+        const cut = await page.evaluate(() => [...document.querySelectorAll('.scroll')].filter((s) => !s.querySelector('.caps') && s.scrollWidth > s.clientWidth + 1).length);
+        expect(cut, `${name} has a table that is cut off`).toBe(0);
+      }
+      await shot(name);
+    }
+    await page.goto(rig.admin + '/models/coder');
+    await page.getByRole('button', { name: /Settings for OpenRouter/ }).click();
+    await page.waitForTimeout(250);
+    await shot('dialog-member');
+    await page.goto(rig.admin + '/keys?add');
+    await page.getByLabel('Name').fill('Phone agents');
+    await page.getByRole('button', { name: 'Create key' }).last().click();
+    await expect(page.locator('.secret')).toBeVisible();
+    await page.waitForTimeout(250);
+    await shot('dialog-key');
+    await page.goto(rig.admin + '/traffic?problems=1');
+    await page.getByRole('button', { name: /Details of the request/ }).nth(1).click();
+    await expect(page.getByText('Request ID')).toBeVisible();
+    await page.waitForTimeout(250);
+    await shot('dialog-request');
+  });
+}
+
+test('the bundled font is really used', async ({ page, rig }) => {
+  await page.goto(rig.admin);
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  const used = await page.evaluate(() => [getComputedStyle(document.querySelector('h1')!).fontFamily, document.fonts.check("15px 'Archivo Variable'")]);
+  expect(used).toEqual(['"Archivo Variable", system-ui, sans-serif', true]);
+});

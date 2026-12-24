@@ -217,7 +217,7 @@ func (r *Recorder) List(f Filter) ([]*Record, error) {
 		}
 	}
 	if f.Problems {
-		where = append(where, "(class<>'' OR tries>1 OR flags<>'')")
+		where = append(where, "(class NOT IN ('','agent_left') OR tries>1 OR flags LIKE '%loop%' OR flags LIKE '%refusal%')")
 	}
 	if !f.Before.IsZero() {
 		where, args = append(where, "at<?"), append(args, f.Before.UnixMilli())
@@ -280,7 +280,7 @@ type Session struct {
 
 func (r *Recorder) Sessions(limit int) ([]Session, error) {
 	rows, err := r.st.DB().Query(`SELECT session, MAX(key_id), MAX(client), MAX(model), MIN(at), MAX(at), COUNT(*), COUNT(DISTINCT agent),
-		SUM(class<>''), SUM(tries>1), SUM(flags<>''), GROUP_CONCAT(DISTINCT member), SUM(input+cache_read+cache_write), SUM(cache_read), SUM(output), SUM(cost)
+		SUM(class NOT IN ('','agent_left')), SUM(tries>1), SUM(flags LIKE '%loop%' OR flags LIKE '%refusal%'), GROUP_CONCAT(DISTINCT member), SUM(input+cache_read+cache_write), SUM(cache_read), SUM(output), SUM(cost)
 		FROM requests WHERE session<>'' GROUP BY session ORDER BY MAX(at) DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -305,7 +305,7 @@ type Bucket struct {
 	At       time.Time `json:"at"`
 	Requests int       `json:"requests"`
 	Failed   int       `json:"failed"`
-	Moved    int       `json:"moved"`
+	Moved    int       `json:"moved"` // answered, but not by the first member tried
 	Input    int       `json:"input"`
 	Cached   int       `json:"cache_read"`
 	Output   int       `json:"output"`
@@ -316,7 +316,7 @@ type Bucket struct {
 func (r *Recorder) Summary(period, step time.Duration) ([]Bucket, error) {
 	now := time.Now()
 	from := now.Add(-period).Truncate(step)
-	rows, err := r.st.DB().Query(`SELECT at/?*?, COUNT(*), SUM(class<>''), SUM(tries>1), SUM(input+cache_read+cache_write), SUM(cache_read), SUM(output), SUM(cost)
+	rows, err := r.st.DB().Query(`SELECT at/?*?, COUNT(*), SUM(class NOT IN ('','agent_left')), SUM(tries>1 AND class=''), SUM(input+cache_read+cache_write), SUM(cache_read), SUM(output), SUM(cost)
 		FROM requests WHERE at>=? GROUP BY 1`, step.Milliseconds(), step.Milliseconds(), from.UnixMilli())
 	if err != nil {
 		return nil, err
