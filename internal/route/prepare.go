@@ -73,17 +73,23 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 	if c.short != nil {
 		r = c.short.Apply(r)
 	}
+	if c.heir {
+		r = j.half.extend(r, opts.Origin, e.Sealer)
+	}
 	// Members always stream, so that a stall shows even when the agent waits for
 	// the whole reply.
 	streamed := *r
 	streamed.Stream, streamed.WantUsage = true, true
 	r = &streamed
 	codec := dialect.For(c.format)
-	if c.format != j.Format || linked || c.short != nil {
+	if c.format != j.Format || linked || c.short != nil || c.heir {
 		if r.CacheKey == "" {
 			r.CacheKey = j.Identity.Session
 		}
 		body, dropped, err := codec.EncodeRequest(r, opts)
+		if c.heir && err == nil && c.e.Kind != "llamacpp" { // vLLM and SGLang have to be told; llama.cpp does it by itself
+			body, err = dialect.EditTop(body, map[string]any{"continue_final_message": true, "add_generation_prompt": false}, nil)
+		}
 		return &prepared{body: body, raw: c.format == j.Format && !renamed(refused), dropped: dropped}, err
 	}
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -302,17 +303,49 @@ type step struct {
 	text []string
 }
 
+// started returns the beginning of a reply that the caller wants continued.
+func started(in obj) string {
+	l, _ := in["messages"].([]any)
+	if len(l) == 0 {
+		return ""
+	}
+	m, _ := l[len(l)-1].(map[string]any)
+	if m["role"] != "assistant" {
+		return ""
+	}
+	return str(m["content"])
+}
+
+// goOn leaves out what was already said.
+func (s *step) goOn(said string) {
+	for said != "" && len(s.text) > 0 {
+		n := min(len(said), len(s.text[0]))
+		if s.text[0][:n] != said[:n] {
+			return // it was another server's name
+		}
+		if said = said[n:]; n < len(s.text[0]) {
+			s.text = append([]string{s.text[0][n:]}, s.text[1:]...)
+			return
+		}
+		s.text = s.text[1:]
+	}
+}
+
 func (s *Server) stream(w http.ResponseWriter, r *http.Request, format, mode string, in obj, cached bool, tokens int, release chan struct{}) {
 	steps, stop := []step{{kind: "text", text: []string{"Hello ", "from ", s.Name}}}, "end"
 	call := step{kind: "tool", name: firstTool(in), text: []string{`{"path":`, `"a.txt"}`}}
-	switch mode {
+	mode, with, _ := strings.Cut(mode, "+") // "cut+long" cuts a long reply
+	if with == "" {
+		with = mode
+	}
+	switch with {
 	case Tool:
 		steps, stop = []step{call}, "tool"
 	case Refuse:
 		steps, stop = []step{{kind: "text", text: []string{"I can't "}}}, "refusal"
 	case RefuseTool:
 		steps, stop = []step{call}, "refusal"
-	case Think, SilentThink:
+	case Think, SilentThink, "thought": // "cut+thought" cuts the text that follows
 		steps = append([]step{{kind: "think", text: []string{"Let me ", "think."}}}, steps...)
 	case Long:
 		steps[0].text = nil
@@ -320,12 +353,18 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, format, mode str
 			steps[0].text = append(steps[0].text, fmt.Sprintf("%d ", i))
 		}
 	}
+	if s.Llama != nil || in["continue_final_message"] == true {
+		steps[len(steps)-1].goOn(started(in))
+	}
 	read := 0
 	if cached {
 		read = tokens * 3 / 4
 	}
 	p := &printer{format: format, model: str(in["model"]), in: tokens - read, cached: read}
 	events := p.all(steps, stop)
+	if with == "thought" {
+		p.half = slices.IndexFunc(events, func(e string) bool { return strings.Contains(e, "Hello ") }) + 1
+	}
 
 	fl := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")

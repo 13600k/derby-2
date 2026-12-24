@@ -28,6 +28,7 @@ type candidate struct {
 	tight bool // it found the conversation too long
 	cuts  int  // how often that happened
 	short *handoff.Short
+	heir  bool // it finishes another member's reply
 }
 
 func (c *candidate) name() string { return c.e.Name }

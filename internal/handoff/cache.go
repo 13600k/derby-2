@@ -3,6 +3,7 @@ package handoff
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,15 +39,16 @@ type Cache struct {
 	Most    func() int64  // bytes that the copies of one group may take
 
 	mu      sync.Mutex
-	pools   map[string]*pool   // by group and kind of server
-	servers map[string]*server // by endpoint
-	talks   map[string]*talk   // by conversation
+	pools   map[string]*pool          // by group and kind of server
+	servers map[string]*server        // by endpoint
+	prints  map[string]upstream.Print // what each endpoint ran last, even if it has crashed since
+	talks   map[string]*talk          // by conversation
 	saving  sync.WaitGroup
 	now     func() time.Time
 }
 
 func NewCache(s Servers) *Cache {
-	return &Cache{Servers: s, Limit: 20 * time.Second, Min: 1024, Most: func() int64 { return 10 << 30 }, pools: map[string]*pool{}, servers: map[string]*server{}, talks: map[string]*talk{}, now: time.Now}
+	return &Cache{Servers: s, Limit: 20 * time.Second, Min: 1024, Most: func() int64 { return 10 << 30 }, pools: map[string]*pool{}, servers: map[string]*server{}, prints: map[string]upstream.Print{}, talks: map[string]*talk{}, now: time.Now}
 }
 
 type server struct {
@@ -286,7 +288,30 @@ func (c *Cache) server(ctx context.Context, e *store.Endpoint) *server {
 	}
 	s = &server{addr: e.BaseURL, print: p, slots: make([]slot, max(n, 0)), asked: now, silent: err != nil}
 	c.servers[e.ID] = s
+	if err == nil {
+		c.prints[e.ID] = p
+	}
 	return usable(s)
+}
+
+// Twins reports whether two endpoints may run the same model in the same way,
+// as far as the settings tell.
+func Twins(a, b *store.Endpoint) bool {
+	return a.ID != b.ID && a.CacheGroup != "" && a.CacheGroup == b.CacheGroup && a.Kind == b.Kind && slices.Contains([]string{"llamacpp", "vllm", "sglang"}, a.Kind)
+}
+
+// Same reports whether server b can finish what a began to say. llama.cpp is
+// asked what it runs. For the others the shared cache group has to do.
+func (c *Cache) Same(ctx context.Context, a, b *store.Endpoint) bool {
+	if !Twins(a, b) || a.Kind != "llamacpp" {
+		return Twins(a, b)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	s := c.server(ctx, b)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return s != nil && s.print.Known() && s.print == c.prints[a.ID]
 }
 
 // choose returns the slot that holds the conversation, or else the one that is

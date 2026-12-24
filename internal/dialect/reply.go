@@ -13,7 +13,14 @@ type Fixer struct {
 	next    int
 	started bool
 	ended   bool
+	resumed bool
 }
+
+// Midway reports whether the reply stopped in the middle of plain text.
+func (f *Fixer) Midway() bool { return !f.ended && f.open != nil && f.open.kind == KindText }
+
+// Resume makes the next stream go on with the text that is open.
+func (f *Fixer) Resume() { f.resumed = true }
 
 type fixBlock struct {
 	in, out  int
@@ -55,6 +62,11 @@ func (f *Fixer) Fix(in []Event) []Event {
 		switch e.Kind {
 		case EvStart:
 		case EvBlockStart:
+			if f.resumed && f.Midway() && e.Block.Kind == KindText {
+				f.resumed, f.open.in = false, e.Index
+				continue
+			}
+			f.resumed = false
 			out = f.close(out)
 			out = append(out, f.start(e))
 		case EvDelta:

@@ -80,8 +80,16 @@
 
 ### Task 6: Continuing a cut-off reply
 
-- [ ] Tests: text cut off midway continues on a member with the same print, and the agent sees one unbroken reply; a reply cut inside a tool call or on a different model ends in an error, as today; a second break ends in an error.
-- [ ] Implement, test, commit.
+- [x] Tests: text cut off midway continues on a member with the same print, and the agent sees one unbroken reply; a reply cut inside a tool call or on a different model ends in an error, as today; a second break ends in an error.
+- [x] Implement, test, commit.
+
+**Measured on hightide:** llama.cpp continues an assistant message that comes last, in all three APIs. While streaming it sends only the new part, and starts with the same token as an uninterrupted run. A whole reply repeats the part it was given, but the router always streams.
+
+**Settled while building**
+- Only servers in one cache group, and for llama.cpp only with the same print. vLLM and SGLang get `continue_final_message: true` and `add_generation_prompt: false`. Checked in their source on 2026-12-24: vLLM refuses a request with both set to true, SGLang has only the first. Not tried with real servers. Open: whether vLLM repeats the first half while streaming. Its `echo` setting, off by default, suggests not.
+- Replies that could be continued are written by the router from the start instead of passed through, so both halves have the same IDs.
+- Not continued: tool calls, unfinished reasoning, structured output, forced tool calls, log probabilities.
+- If the second server breaks too, a third may go on. If nobody can, the agent gets the first error.
 
 ### Task 7: Web UI
 

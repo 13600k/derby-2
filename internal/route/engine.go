@@ -80,6 +80,8 @@ type Job struct {
 	hour     bool // the agent asked for a one-hour cache
 	local    *dialect.Request
 	localErr error
+	half     *half             // the reply so far, if it broke off and can be finished
+	broke    *dialect.APIError // why it broke off
 }
 
 // Attempt is one member's try at a request.
@@ -97,6 +99,7 @@ type Attempt struct {
 	Message  string         `json:"message"`
 	Cache    *handoff.Move  `json:"cache,omitempty"` // how its KV cache came along
 	Short    *handoff.Short `json:"shortened,omitempty"`
+	Resumed  bool           `json:"resumed,omitempty"` // it went on with a reply that had broken off
 }
 
 type Result struct {
@@ -147,6 +150,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 	var last, refusal *dialect.APIError // refusal: a complaint about the request itself
 	top := j.advertised()
 	whole := top > 0 // rather wait a moment than shorten the conversation
+	var heir *candidate
 	for tries := 0; tries < maxAttempts; {
 		not := skip
 		if whole {
@@ -157,7 +161,10 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 				}
 			}
 		}
-		c := e.State.pick(j, all, not)
+		c := heir
+		if heir = nil; c == nil {
+			c = e.State.pick(j, all, not)
+		}
 		if c == nil {
 			at, full, ok := e.State.next(all, not)
 			until := hold
@@ -187,8 +194,10 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 		tries++
 		var err *dialect.APIError
 		gone := false
-		if c.short = nil; e.tight(j, c, top) {
-			err, gone = e.shorten(ctx, j, c, w)
+		if !c.heir {
+			if c.short = nil; e.tight(j, c, top) {
+				err, gone = e.shorten(ctx, j, c, w)
+			}
 		}
 		if err == nil && !gone {
 			err, gone = e.try(ctx, j, c, w, began)
@@ -202,7 +211,17 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 			e.State.settle(j, c)
 			break
 		}
-		if last = err; res.Opened && w.committed || err.Class == dialect.Policy {
+		if last = err; res.Opened && w.committed {
+			skip[c.m.ID] = true
+			if heir = e.heir(ctx, j, all, skip); heir != nil {
+				continue
+			}
+			if res.Err = err; j.broke != nil {
+				res.Err = j.broke // what went wrong first
+			}
+			break
+		}
+		if err.Class == dialect.Policy {
 			res.Err = err
 			break
 		}
@@ -354,6 +373,12 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			start = time.Now() // a move has its own time in the log
 		}
 		x := &exchange{e: e, j: j, c: c, p: p, w: w, start: start}
+		if c.heir {
+			x.follow(j.half)
+		}
+		if c.heir || j.resumable(c) {
+			p.raw = false // both halves have to be in the router's own words
+		}
 		fail, gone := x.run(ctx)
 		switch {
 		case gone:
@@ -367,7 +392,7 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 		default:
 			seat.Done(handoff.Refused, 0)
 		}
-		a := Attempt{Member: c.m.ID, Endpoint: c.e.ID, Name: c.name(), Model: c.m.Model, Format: c.format, Start: start.UTC(), FirstMS: x.first.Milliseconds(), MS: time.Since(start).Milliseconds(), Status: 200, Short: c.short}
+		a := Attempt{Member: c.m.ID, Endpoint: c.e.ID, Name: c.name(), Model: c.m.Model, Format: c.format, Start: start.UTC(), FirstMS: x.first.Milliseconds(), MS: time.Since(start).Milliseconds(), Status: 200, Short: c.short, Resumed: c.heir}
 		switch {
 		case gone:
 			a.Class, a.Status = "agent_left", 499
@@ -386,15 +411,26 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 		}
 		if fail == nil {
 			w.res.Reply, w.res.Info = x.col.Finish(), w.info
-			w.res.Cost += cost(c.caps, w.res.Reply.Usage)
-			w.res.Estimated = false
-			w.res.First = start.Sub(began) + x.first
+			used := w.res.Reply.Usage
+			if c.heir {
+				used, size = x.usage, 0
+			} else {
+				w.res.First = start.Sub(began) + x.first
+			}
+			w.res.Cost += cost(c.caps, used)
+			w.res.Estimated = c.heir
 			e.State.Succeed(c.e, c.m, Outcome{Started: clock, First: x.first, Total: time.Since(start), Usage: w.res.Reply.Usage, Chars: size})
 			return nil, false
 		}
 		x.partial()
 		if fail.Class.FailOver() {
 			e.State.Fail(c.e, c.m, fail, clock)
+		}
+		if w.committed {
+			if !c.heir {
+				w.res.First = start.Sub(began) + x.first
+			}
+			x.leave(fail)
 		}
 		w.res.Raw = c.format == j.Format && len(fail.Raw) > 0
 		if w.committed || again > 5 {
@@ -485,6 +521,7 @@ type writer struct {
 	committed bool // part of a reply was sent, so no other member can take over
 	ended     bool // the stream has its last event
 	seq       int
+	enc       dialect.StreamEncoder // of the reply that was begun, unless it was passed on as it came
 }
 
 func (w *writer) quiet(d time.Duration) bool {
@@ -515,6 +552,10 @@ func (w *writer) ping() error {
 
 func (w *writer) fail(err *dialect.APIError) {
 	w.ended = true
+	if w.enc != nil {
+		_ = w.write(w.enc.Encode(dialect.Event{Kind: dialect.EvError, Err: err}))
+		return
+	}
 	_ = w.write(dialect.For(w.j.Format).EncodeStreamError(err, dialect.ReplyMeta{ID: replyID(w.j), Model: w.j.Request.Model, Request: w.j.Request, Created: time.Now().Unix()}, w.seq))
 }
 
@@ -537,7 +578,9 @@ type exchange struct {
 	fixer   *dialect.Fixer
 	enc     dialect.StreamEncoder
 	meta    dialect.ReplyMeta
-	pending []byte // held back until the member proves it can answer
+	pending []byte        // held back until the member proves it can answer
+	usage   dialect.Usage // of the second half, as its member counts it
+	before  *half         // the reply this one goes on with
 
 	first    time.Duration
 	progress time.Time // when output last arrived
@@ -582,6 +625,21 @@ func (x *exchange) limit(t store.Timers) time.Duration {
 	return seconds(quiet)
 }
 
+// begin sets up a new reply.
+func (x *exchange) begin() {
+	r := x.j.Request
+	x.meta = dialect.ReplyMeta{
+		ID: replyID(x.j), Model: r.Model, Created: x.start.Unix(), Request: r, Sealer: x.e.Sealer, KeepSignature: x.e.keepSignature,
+		Origin: dialect.Origin{Format: x.c.format, Endpoint: x.c.e.ID, Model: x.c.m.Model},
+	}
+	if !x.p.raw {
+		x.fixer = dialect.NewFixer(x.meta)
+		x.enc = dialect.For(x.j.Format).NewEncoder(x.meta)
+	} else if !r.Stream || x.j.Keep {
+		x.agg = dialect.For(x.c.format).NewAggregator()
+	}
+}
+
 func (x *exchange) run(ctx context.Context) (fail *dialect.APIError, gone bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel() // hangs up on the member, whatever happened
@@ -594,16 +652,8 @@ func (x *exchange) run(ctx context.Context) (fail *dialect.APIError, gone bool) 
 	t := x.c.m.Timers.OrDefault()
 	x.progress = x.start
 	x.dec = dialect.For(x.c.format).NewDecoder()
-	r := x.j.Request
-	x.meta = dialect.ReplyMeta{
-		ID: replyID(x.j), Model: r.Model, Created: x.start.Unix(), Request: r, Sealer: x.e.Sealer, KeepSignature: x.e.keepSignature,
-		Origin: dialect.Origin{Format: x.c.format, Endpoint: x.c.e.ID, Model: x.c.m.Model},
-	}
-	if !x.p.raw {
-		x.fixer = dialect.NewFixer(x.meta)
-		x.enc = dialect.For(x.j.Format).NewEncoder(x.meta)
-	} else if !r.Stream || x.j.Keep {
-		x.agg = dialect.For(x.c.format).NewAggregator()
+	if x.before == nil {
+		x.begin()
 	}
 
 	open := make(chan opened, 1)
@@ -720,6 +770,14 @@ func (x *exchange) broken(msg string) *dialect.APIError {
 func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIError, bool) {
 	commit := false
 	var fail *dialect.APIError
+	if i := slices.IndexFunc(evs, func(e dialect.Event) bool { return e.Kind == dialect.EvError }); i >= 0 && !x.p.raw && x.w.committed {
+		fail, evs = evs[i].Err, evs[:i] // the agent hears of it only if nobody can go on
+	}
+	if x.before != nil {
+		if evs = x.join(evs); evs == nil {
+			return x.broken("The next member did not go on with the reply."), false
+		}
+	}
 	for _, ev := range evs {
 		x.heard = true
 		if !ev.Progress() {
@@ -768,10 +826,10 @@ func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIErro
 		for _, ev := range x.fixer.Fix(evs) {
 			x.col.Add(ev)
 			if ev.Kind == dialect.EvError {
-				fail = ev.Err
-				if !x.w.committed {
+				if fail = ev.Err; !x.w.committed {
 					return fail, false
 				}
+				x.w.ended = true
 			}
 			out = append(out, x.enc.Encode(ev)...)
 		}
@@ -785,9 +843,9 @@ func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIErro
 	}
 	if !x.w.committed {
 		out = append(x.pending, out...)
-		x.pending, x.w.committed = nil, true
+		x.pending, x.w.committed, x.w.enc = nil, true, x.enc
 	}
-	x.w.ended = x.w.ended || fail != nil
+	x.w.ended = x.w.ended || fail != nil && x.p.raw
 	if err := x.w.write(out); err != nil {
 		return nil, true
 	}
