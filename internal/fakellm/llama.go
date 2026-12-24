@@ -67,7 +67,8 @@ func (l *Llama) serve(s *Server, w http.ResponseWriter, r *http.Request) {
 	defer l.mu.Unlock()
 	switch {
 	case r.URL.Path == "/props":
-		reply(w, 200, obj{"total_slots": len(l.slots), "model_ftype": l.Quant, "build_info": l.Build, "model_path": "/models/m.gguf"})
+		reply(w, 200, obj{"total_slots": len(l.slots), "model_ftype": l.Quant, "build_info": l.Build, "model_path": "/models/m.gguf",
+			"modalities": obj{"vision": false, "video": false, "audio": false}, "chat_template_caps": obj{"supports_tools": true, "supports_parallel_tool_calls": true, "reasoning_effort_levels": []string{}}})
 	case r.URL.Path == "/v1/models":
 		reply(w, 200, obj{"object": "list", "data": []obj{{"id": "ok", "object": "model", "meta": obj{"size": 1000, "n_params": 100}}}})
 	case r.URL.Path == "/slots":

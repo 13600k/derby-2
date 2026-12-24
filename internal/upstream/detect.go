@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -433,25 +434,30 @@ func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret strin
 		Settings struct {
 			Context int `json:"n_ctx"`
 		} `json:"default_generation_settings"`
-		Slots      int             `json:"total_slots"`
-		FType      string          `json:"model_ftype"`
-		Modalities map[string]bool `json:"modalities"`
-		Template   map[string]bool `json:"chat_template_caps"`
+		Slots int    `json:"total_slots"`
+		FType string `json:"model_ftype"`
+		// New versions add values of other types to these two.
+		Modalities map[string]any `json:"modalities"`
+		Template   map[string]any `json:"chat_template_caps"`
 	}
-	if err != nil || status != 200 || json.Unmarshal(body, &p) != nil {
+	if err != nil || status != 200 {
+		return 0
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		slog.Warn("llama.cpp's description of itself could not be read, so its slots and features are unknown", "endpoint", e.Name, "error", err)
 		return 0
 	}
 	s.Put("context_window", p.Settings.Context, caps.Reported)
 	s.Put("quantization", p.FType, caps.Reported)
 	in := []string{"text"}
-	for from, to := range map[string]string{"vision": "image", "audio": "audio", "video": "video"} {
-		if p.Modalities[from] {
-			in = append(in, to)
+	for _, x := range [][2]string{{"vision", "image"}, {"audio", "audio"}, {"video", "video"}} {
+		if p.Modalities[x[0]] == true {
+			in = append(in, x[1])
 		}
 	}
 	s.Put("input_modalities", in, caps.Reported)
 	for from, to := range map[string]string{"supports_tools": "tools", "supports_parallel_tool_calls": "parallel_tool_calls"} {
-		if v, ok := p.Template[from]; ok {
+		if v, ok := p.Template[from].(bool); ok {
 			s.Put(to, v, caps.Reported)
 		}
 	}

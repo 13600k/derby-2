@@ -289,3 +289,31 @@ func TestRealModelLists(t *testing.T) {
 		}
 	}
 }
+
+// What llama.cpp b13642 really answers, with the long texts cut out. Its
+// template capabilities hold lists next to the yes/no values.
+func TestRealLlamaProps(t *testing.T) {
+	const props = `{"default_generation_settings":{"params":{"seed":4294967295},"n_ctx":32768},"total_slots":3,"model_alias":"q","model_ftype":"Q8_0","model_path":"/models/q.gguf","modalities":{"vision":true,"video":false,"audio":false},"chat_template_caps":{"supports_object_arguments":true,"supports_parallel_tool_calls":false,"supports_tools":true,"reasoning_effort_levels":[],"reasoning_effort_rejected":[]},"build_info":"b13642-b580dc116","is_sleeping":false}`
+	for name, body := range map[string]string{
+		"real":      props,
+		"odd types": strings.NewReplacer(`"modalities":{"vision":true`, `"modalities":{"new":{"x":1},"vision":true`, `"model_ftype":"Q8_0"`, `"model_ftype":"Q8_0","added":[{}]`).Replace(props),
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				_, _ = io.WriteString(w, body)
+				return
+			}
+			_, _ = io.WriteString(w, `{"data":[{"id":"q","object":"model"}]}`)
+		}))
+		got, err := client("").Models(t.Context(), &store.Endpoint{ID: "e", Kind: "llamacpp", BaseURL: srv.URL + "/v1", Auth: "none"}, "")
+		srv.Close()
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s: %v %v", name, got, err)
+		}
+		f := got[0]
+		n, _ := f.Reported.Int("context_window")
+		if f.Slots != 3 || n != 32768 || f.Reported["tools"].V != true || f.Reported["parallel_tool_calls"].V != false || !reflect.DeepEqual(f.Reported["input_modalities"].V, []string{"text", "image"}) {
+			t.Errorf("%s: %d slots, %v", name, f.Slots, f.Reported)
+		}
+	}
+}
