@@ -304,17 +304,23 @@ func (messagesCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []strin
 		}
 		messages = append(messages, obj{"role": role, "content": blocks})
 	}
-	for _, t := range r.Turns {
+	for _, t := range o.arrange(r) {
 		blocks, err := encodeMsgBlocks(r, o, resultsFirst(t.Blocks), &lost, &hints)
 		if err != nil {
 			return nil, nil, err
 		}
-		role := t.Role
-		if role == System && !o.accepts("messages.system") {
-			role = User
-			blocks = []any{obj{"type": "text", "text": "<system-message>\n" + PlainText(t.Blocks) + "\n</system-message>"}}
+		n := 0
+		for _, b := range t.Blocks {
+			if b.Kind == KindToolResult {
+				n++
+			}
 		}
-		add(role, blocks)
+		if n > 0 && len(blocks) > n && !o.accepts("messages.order") {
+			add(t.Role, blocks[:n:n])
+			add(Assistant, []any{obj{"type": "text", "text": between}})
+			blocks = blocks[n:]
+		}
+		add(t.Role, blocks)
 	}
 	if n := len(messages); n > 0 && messages[n-1]["role"] == Assistant && !o.accepts("prefill") {
 		return nil, nil, &Unsupported{"continuing an unfinished assistant message"}
@@ -582,9 +588,9 @@ func encodeMsgBlocks(r *Request, o EncodeOptions, blocks []Block, lost *drops, h
 			if b.Call.Freeform {
 				args = freeformArgs(args)
 			}
-			w = obj{"type": "tool_use", "id": wireID(b.Call.ID), "name": wireName(b.Call.Namespace, b.Call.Name), "input": argsObject(args)}
+			w = obj{"type": "tool_use", "id": o.wireID(b.Call.ID), "name": wireName(b.Call.Namespace, b.Call.Name), "input": argsObject(args)}
 		case KindToolResult:
-			w = obj{"type": "tool_result", "tool_use_id": wireID(b.Result.ID)}
+			w = obj{"type": "tool_result", "tool_use_id": o.wireID(b.Result.ID)}
 			content, err := encodeMsgBlocks(r, o, b.Result.Blocks, lost, hints)
 			if err != nil {
 				return nil, err

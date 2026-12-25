@@ -59,6 +59,88 @@ func wireID(id string) string {
 	return "call_" + shortHash(id)
 }
 
+// wireID is the ID in the form that the member takes.
+func (o EncodeOptions) wireID(id string) string {
+	switch {
+	case !(len(id) == 9 && plainName(id) && !strings.ContainsAny(id, "_-")) && !o.accepts("tool_ids"):
+		const letters = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+		sum := sha256.Sum256([]byte(id))
+		short := sum[:9]
+		for i, c := range short {
+			short[i] = letters[int(c)%len(letters)]
+		}
+		return string(short)
+	case !(len(id) <= 40 && plainName(id)) && !o.accepts("tool_ids.plain"):
+		return "call_" + shortHash(id)
+	}
+	return wireID(id)
+}
+
+// RenameIDs gives the tool calls in a request the IDs that the member takes. It
+// leaves messages without one as they were.
+func RenameIDs(f Format, body []byte, o EncodeOptions) ([]byte, error) {
+	key := "messages"
+	if f == Responses {
+		key = "input"
+	}
+	var w map[string]jsontext.Value
+	if err := unmarshal(body, &w); err != nil || w[key].Kind() != '[' {
+		return body, err
+	}
+	items, _, err := o.renameIn(w[key], false)
+	if err != nil {
+		return nil, err
+	}
+	return EditTop(body, map[string]any{key: items}, nil)
+}
+
+func (o EncodeOptions) renameIn(list jsontext.Value, calls bool) (jsontext.Value, bool, error) {
+	var items []jsontext.Value
+	if err := unmarshal(list, &items); err != nil {
+		return nil, false, err
+	}
+	any := false
+	for i, raw := range items {
+		if raw.Kind() != '{' {
+			continue
+		}
+		var m map[string]jsontext.Value
+		if err := unmarshal(raw, &m); err != nil {
+			return nil, false, err
+		}
+		changed := false
+		names := []string{"tool_call_id", "tool_use_id", "call_id"}
+		if calls || string(m["type"]) == `"tool_use"` {
+			names = append(names, "id")
+		}
+		for _, k := range names {
+			var id string
+			if m[k].Kind() != '"' || unmarshal(m[k], &id) != nil {
+				continue
+			}
+			if own := o.wireID(id); own != id {
+				m[k], changed = marshal(own), true
+			}
+		}
+		for _, k := range []string{"tool_calls", "content"} {
+			if m[k].Kind() != '[' {
+				continue
+			}
+			inner, did, err := o.renameIn(m[k], k == "tool_calls")
+			if err != nil {
+				return nil, false, err
+			}
+			if did {
+				m[k], changed = inner, true
+			}
+		}
+		if changed {
+			items[i], any = marshal(m), true
+		}
+	}
+	return marshal(items), any, nil
+}
+
 // toolNames maps flattened names back to the agent's own tools.
 type toolNames map[string]*Tool
 

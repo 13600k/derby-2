@@ -159,7 +159,7 @@ type Result struct {
 const (
 	maxAttempts = 16
 	maxEvent    = 32 << 20
-	unsupported = "unsupported_feature" // the router's own code, no provider uses it
+	unsupported = dialect.UnsupportedFeature
 )
 
 // Serve carries a request to a member and its reply back. Cancelling ctx with an
@@ -324,6 +324,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 	if res.Err != nil && res.Opened && !w.ended {
 		w.fail(res.Err)
 	}
+	res.Raw = res.Err != nil && len(res.Err.Raw) > 0
 	res.Direct = res.Err != nil && res.Err == plan
 	return res
 }
@@ -507,7 +508,9 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			}
 			x.leave(fail)
 		}
-		w.res.Raw = c.format == j.Format && len(fail.Raw) > 0
+		if c.format != j.Format {
+			fail.Raw = nil // of no use to the agent
+		}
 		if w.committed || again > 5 {
 			return fail, false
 		}

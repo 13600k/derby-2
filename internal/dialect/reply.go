@@ -128,6 +128,7 @@ func (f *Fixer) start(e Event) Event {
 		if call.ID == "" {
 			call.ID = "call_" + shortHash(f.meta.ID, strconv.Itoa(b.out), call.Name)
 		}
+		call.ID = wireID(call.ID) // it comes back in requests to other members
 		for base, k := call.ID, 2; f.used[call.ID]; k++ {
 			call.ID = base + "_" + strconv.Itoa(k)
 		}

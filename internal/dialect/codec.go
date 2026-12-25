@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -213,11 +214,53 @@ func (r *Request) addTurn(role Role, blocks ...Block) {
 		return
 	}
 	if n := len(r.Turns); n > 0 && r.Turns[n-1].Role == role {
+		if last := r.Turns[n-1].Blocks; last[len(last)-1].said() && blocks[0].said() {
+			r.loose("messages.order")
+		}
 		r.Turns[n-1].Blocks = append(r.Turns[n-1].Blocks, blocks...)
 		return
 	}
 	r.Turns = append(r.Turns, Turn{Role: role, Blocks: blocks})
 }
+
+func (b Block) said() bool {
+	return b.Kind != KindToolCall && b.Kind != KindToolResult && b.Kind != KindThinking
+}
+
+func (r *Request) loose(rule string) {
+	if !slices.Contains(r.Loose, rule) {
+		r.Loose = append(r.Loose, rule)
+	}
+}
+
+// arrange fits the order of a conversation to a member with rules about it. It
+// asks about a rule only when the conversation breaks it, so that all others get
+// what the agent wrote.
+func (o EncodeOptions) arrange(r *Request) []Turn {
+	late := slices.ContainsFunc(r.Turns, func(t Turn) bool { return t.Role == System })
+	refuses := func(rule string) bool { return (late || slices.Contains(r.Loose, rule)) && !o.accepts(rule) }
+	first, strict := refuses("messages.system"), refuses("messages.order")
+	if !late || !first && !strict {
+		return r.Turns
+	}
+	var out Request
+	for _, t := range r.Turns {
+		role, blocks := t.Role, slices.Clone(t.Blocks)
+		if role == System {
+			role, blocks = User, []Block{{Kind: KindText, Text: "<system-message>\n" + joinText(blocks) + "\n</system-message>"}}
+		}
+		if strict {
+			out.addTurn(role, blocks...)
+		} else {
+			out.Turns = append(out.Turns, Turn{Role: role, Blocks: blocks})
+		}
+	}
+	return out.Turns
+}
+
+// between is what the assistant says between a tool result and a user message,
+// for members that don't take one right after the other.
+const between = " "
 
 // resultsFirst moves tool results ahead of other content, as providers require.
 func resultsFirst(blocks []Block) []Block {

@@ -173,6 +173,9 @@ func (r *Request) addItem(it *respItem, lost *drops) error {
 		switch it.Role {
 		case "system", "developer":
 			if len(r.Turns) == 0 {
+				if len(r.System) > 0 || it.Role == "developer" {
+					r.loose("messages.system")
+				}
 				r.System = append(r.System, content...)
 			} else {
 				r.addTurn(System, content...)
@@ -342,7 +345,7 @@ func (responsesCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []stri
 	}
 
 	input := []any{}
-	for _, t := range r.Turns {
+	for _, t := range o.arrange(r) {
 		items, err := encodeRespTurn(r, o, t, &lost)
 		if err != nil {
 			return nil, nil, err
@@ -459,9 +462,6 @@ func encodeRespTurn(r *Request, o EncodeOptions, t Turn, lost *drops) ([]any, er
 		part = "output_text"
 	case System:
 		role = "developer"
-		if !o.accepts("messages.system") {
-			return []any{obj{"type": "message", "role": "user", "content": []obj{{"type": "input_text", "text": "<system-message>\n" + joinText(t.Blocks) + "\n</system-message>"}}}}, nil
-		}
 	}
 	var parts []obj
 	flush := func() {
@@ -470,7 +470,15 @@ func encodeRespTurn(r *Request, o EncodeOptions, t Turn, lost *drops) ([]any, er
 			parts = nil
 		}
 	}
+	answered := false
 	for _, b := range resultsFirst(t.Blocks) {
+		if b.Kind == KindToolResult {
+			answered = true
+		} else if answered {
+			if answered = false; !o.accepts("messages.order") {
+				out = append(out, obj{"type": "message", "role": "assistant", "content": []obj{{"type": "output_text", "text": between}}})
+			}
+		}
 		switch b.Kind {
 		case KindText:
 			if b.Text != "" {
@@ -509,11 +517,11 @@ func encodeRespTurn(r *Request, o EncodeOptions, t Turn, lost *drops) ([]any, er
 			name := wireName(c.Namespace, c.Name)
 			switch {
 			case c.Freeform && o.accepts("tools.custom"):
-				out = append(out, obj{"type": "custom_tool_call", "call_id": wireID(c.ID), "name": name, "input": c.Args})
+				out = append(out, obj{"type": "custom_tool_call", "call_id": o.wireID(c.ID), "name": name, "input": c.Args})
 			case c.Freeform:
-				out = append(out, obj{"type": "function_call", "call_id": wireID(c.ID), "name": name, "arguments": freeformArgs(c.Args)})
+				out = append(out, obj{"type": "function_call", "call_id": o.wireID(c.ID), "name": name, "arguments": freeformArgs(c.Args)})
 			default:
-				out = append(out, obj{"type": "function_call", "call_id": wireID(c.ID), "name": name, "arguments": ValidArgs(c.Args)})
+				out = append(out, obj{"type": "function_call", "call_id": o.wireID(c.ID), "name": name, "arguments": ValidArgs(c.Args)})
 			}
 		case KindToolResult:
 			flush()
@@ -533,7 +541,7 @@ func encodeRespResult(r *Request, o EncodeOptions, res *ToolResult) (obj, error)
 	if res.Freeform && o.accepts("tools.custom") {
 		kind = "custom_tool_call_output"
 	}
-	item := obj{"type": kind, "call_id": wireID(res.ID)}
+	item := obj{"type": kind, "call_id": o.wireID(res.ID)}
 	text := joinText(res.Blocks)
 	if res.IsError {
 		text = strings.TrimSpace("[error] " + text)

@@ -55,6 +55,8 @@ type Options struct {
 	// oldest messages in the Chat and Messages APIs, without a word. Only the
 	// Responses API refuses it.
 	Cuts   bool
+	Rule   Rule   // when set, it refuses what breaks the rule
+	Bare   bool   // refusals have no "error" around them, like Mistral's
 	Llama  *Llama // when set, it also acts like a llama.cpp server with slots
 	Others Others // for the APIs beside those for language models
 	Voice  Voice  // for realtime sessions
@@ -266,7 +268,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case long:
 		mode = TooLong
 	}
-	if s.fail(w, format, mode, retry, in, string(body)) {
+	if s.fail(w, format, mode, retry, in, string(body)) || s.breaks(w, format, in) {
 		return
 	}
 	if s.Llama != nil { // a request that was turned away never reaches a slot

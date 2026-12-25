@@ -25,7 +25,19 @@ type prepared struct {
 
 // Settings that shape the whole conversation. When a member refuses one, the
 // request has to be written anew instead of patched.
-var structural = []string{"messages.system", "tools.custom", "tools.namespace", "tools.hosted", "tools.strict", "prefill"}
+var structural = []string{"tools.custom", "tools.namespace", "tools.hosted", "tools.strict", "prefill"}
+
+// Rules about the order of messages, and the keys that hold them. Only these are
+// written anew, so the agent's other settings stay.
+func talkKeys(f dialect.Format, setting string) []string {
+	switch {
+	case setting != "messages.system" && setting != "messages.order":
+		return nil
+	case f == dialect.Responses:
+		return []string{"input", "instructions"}
+	}
+	return []string{"messages"}
+}
 
 // renamed says whether the member was given other tools than the agent wrote, so
 // that its reply has to be written anew too.
@@ -122,6 +134,15 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 			return nil, err
 		}
 		for _, s := range refused {
+			if keys := talkKeys(c.format, s); keys != nil {
+				for _, k := range keys {
+					if v, ok := made[k]; ok {
+						set[k] = v
+					}
+				}
+				out.dropped = append(out.dropped, keys[0]+" (adjusted for this member)")
+				continue
+			}
 			k := keyOf(c.format, s)
 			if _, ok := given[k]; !ok || slices.Contains(structural, s) {
 				continue
@@ -150,6 +171,11 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 	body, err := dialect.EditTop(j.Body, set, drop)
 	if err != nil {
 		return nil, err
+	}
+	if slices.ContainsFunc(refused, func(s string) bool { return strings.HasPrefix(s, "tool_ids") }) {
+		if body, err = dialect.RenameIDs(c.format, body, opts); err != nil {
+			return nil, err
+		}
 	}
 	if body, err = e.ownReasoning(body, c); err != nil {
 		return nil, err

@@ -191,6 +191,14 @@ var (
 	regainText = regexp.MustCompile(`regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC`)
 )
 
+// UnsupportedFeature is the router's own code for what a member can't do and
+// another one may. No provider uses it.
+const UnsupportedFeature = "unsupported_feature"
+
+// A chat template or tokenizer that can't take a conversation. That says nothing
+// about the server, or about other members.
+var templateText = regexp.MustCompile(`jinja exception|parser for this template|roles must alternate|message must be at the beginning|unexpected (message )?role\b|tool call id was`)
+
 var refusedFeature = regexp.MustCompile(`\b(?:is|are) not supported\b|\bdoes not support\b`)
 
 // Classify reads a provider's failure. status is 0 for an error that arrived
@@ -272,6 +280,8 @@ func Classify(f Format, status int, h http.Header, body []byte) *APIError {
 	switch {
 	case slices.Contains(policyCodes, code) || flagged || blockedPrompt:
 		e.Class = Policy
+	case (status == 400 || status >= 500) && templateText.MatchString(msg):
+		e.Class, e.Status, e.Code = BadRequest, 400, UnsupportedFeature
 	case status >= 500 && refusedFeature.MatchString(msg): // llama.cpp says this with a 500
 		e.Class, e.Status = BadRequest, 400
 	case status != 429 && (code == "context_length_exceeded" || w.Type == "exceed_context_size_error" || status == 413 || tooLongText.MatchString(msg)):

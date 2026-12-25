@@ -66,7 +66,6 @@ func (e *Engine) shorten(ctx context.Context, j *Job, c *candidate, w *writer) (
 	c.short = nil
 	window, _ := c.caps.Int("context_window")
 	no := func(why string) *dialect.APIError {
-		w.res.Raw = false
 		return &dialect.APIError{Class: dialect.TooLong, Status: 400, Type: "invalid_request_error", Code: noRoom,
 			Message: fmt.Sprintf("This conversation is too long for the members that are available now (%d tokens), and the router could not shorten it: %s.", window, why)}
 	}
@@ -94,7 +93,6 @@ func (e *Engine) shorten(ctx context.Context, j *Job, c *candidate, w *writer) (
 			if !errors.As(err, &bad) {
 				return no(err.Error()), false
 			}
-			w.res.Raw = false
 			w.res.Attempts = append(w.res.Attempts, Attempt{Member: c.m.ID, Endpoint: c.e.ID, Name: c.name(), Model: c.m.Model, Format: c.format, Start: start.UTC(),
 				MS: time.Since(start).Milliseconds(), Status: bad.Status, Class: bad.Class, Message: "While writing a summary: " + bad.Message, Short: s})
 			if !bad.Class.FailOver() {

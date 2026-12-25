@@ -162,6 +162,9 @@ func (chatCodec) DecodeRequest(body []byte) (*Request, error) {
 		switch m.Role {
 		case "system", "developer":
 			if len(r.Turns) == 0 {
+				if len(r.System) > 0 || m.Role == "developer" {
+					r.loose("messages.system")
+				}
 				r.System = append(r.System, content...)
 			} else {
 				r.addTurn(System, content...)
@@ -392,7 +395,7 @@ func (chatCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []string, e
 	if system != "" {
 		messages = append(messages, obj{"role": "system", "content": system})
 	}
-	for _, t := range r.Turns {
+	for _, t := range o.arrange(r) {
 		var err error
 		if messages, err = encodeChatTurn(messages, r, o, t, &lost); err != nil {
 			return nil, nil, err
@@ -541,10 +544,7 @@ func openAIEffort(r *Request, o EncodeOptions, setting string, lost *drops) (str
 func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *drops) ([]obj, error) {
 	switch t.Role {
 	case System:
-		if o.accepts("messages.system") {
-			return append(messages, obj{"role": "system", "content": joinText(t.Blocks)}), nil
-		}
-		return append(messages, obj{"role": "user", "content": "<system-message>\n" + joinText(t.Blocks) + "\n</system-message>"}), nil
+		return append(messages, obj{"role": "system", "content": joinText(t.Blocks)}), nil
 	case Assistant:
 		m := obj{"role": "assistant", "content": nil}
 		if text := joinText(t.Blocks); text != "" {
@@ -571,7 +571,7 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 				if b.Call.Freeform {
 					args = freeformArgs(b.Call.Args)
 				}
-				calls = append(calls, obj{"id": wireID(b.Call.ID), "type": "function",
+				calls = append(calls, obj{"id": o.wireID(b.Call.ID), "type": "function",
 					"function": obj{"name": wireName(b.Call.Namespace, b.Call.Name), "arguments": args}})
 			}
 		}
@@ -586,6 +586,7 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 
 	// Chat tool messages hold only text, so media in results follows them.
 	var rest []Block
+	answered := false
 	for _, b := range t.Blocks {
 		if b.Kind != KindToolResult {
 			continue
@@ -594,7 +595,8 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 		if b.Result.IsError {
 			text = strings.TrimSpace("[error] " + text)
 		}
-		id := wireID(b.Result.ID)
+		id := o.wireID(b.Result.ID)
+		answered = true
 		for _, x := range b.Result.Blocks {
 			if x.Media != nil {
 				rest = append(rest, Block{Kind: KindText, Text: "Returned by tool call " + id + ":"}, x)
@@ -609,6 +611,9 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 	}
 	if len(rest) == 0 {
 		return messages, nil
+	}
+	if answered && !o.accepts("messages.order") {
+		messages = append(messages, obj{"role": "assistant", "content": between})
 	}
 	if !slices.ContainsFunc(rest, func(b Block) bool { return b.Media != nil }) {
 		return append(messages, obj{"role": "user", "content": joinText(rest)}), nil

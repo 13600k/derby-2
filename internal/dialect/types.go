@@ -74,6 +74,10 @@ type Request struct {
 	Unmapped []string
 	// Needs names features only members speaking the agent's own format offer.
 	Needs []string
+	// Loose names rules of strict members that the agent's own messages break,
+	// though they read the same here: "messages.system" for system messages other
+	// than one at the start, "messages.order" for two of one role in a row.
+	Loose []string
 }
 
 type Turn struct {
