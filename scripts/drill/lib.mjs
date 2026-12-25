@@ -13,6 +13,8 @@ const put = async (path, body) => { const r = await api('PUT', path, body); if (
 /** Puts llama A and B into a cache group, or takes them out. */
 export const group = async (cache_group, save_every_turn = false) => { for (const e of (await state()).endpoints.filter((e) => /llama [AB]$/.test(e.name))) await put(`/endpoints/${e.id}`, { ...e, cache_group, save_every_turn }); };
 export const change = async (id, fn) => { const s = await state(), m = s.models.find((x) => x.id === id); fn(m, (x) => s.endpoints.find((e) => e.id === x.endpoint_id).name); await put(`/models/${id}`, m); };
+/** Inside a command for ssh: the address of a test server, which has no port open to the outside. */
+export const inside = (n) => `$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' derby2-${n})`;
 /** Starts a stopped test server and waits until it answers. */
 export const up = (n) => ssh(`docker start ${n} >/dev/null; for i in $(seq 60); do ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ${n}); curl -sf -m 1 http://$ip:8080/health >/dev/null && break; sleep 0.3; done`);
 /** The log's record of a request, which is written a moment after the reply. */
