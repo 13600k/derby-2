@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	on("GET /api/requests/{id}", s.request)
 	on("GET /api/requests/{id}/prompt", s.prompt)
 	on("GET /api/sessions", s.sessions)
+	on("GET /api/videos", s.videos)
 	on("GET /api/summary", s.summary)
 	on("GET /api/audit", func(http.ResponseWriter, *http.Request) (any, error) { return s.Store.AuditLog(200) })
 	on("GET /api/export", s.export)
@@ -312,6 +313,17 @@ func (s *Server) state(_ http.ResponseWriter, _ *http.Request) (any, error) {
 
 func view(e caps.Entry) obj {
 	return obj{"values": e.Merged.Values, "limited_by": e.Merged.LimitedBy, "unknown": e.Merged.Unknown, "live": e.Live, "ready": e.Ready}
+}
+
+// videos lists what is being made now.
+func (s *Server) videos(_ http.ResponseWriter, _ *http.Request) (any, error) {
+	out := []obj{}
+	for _, l := range s.Agents.Filming() {
+		for _, v := range l {
+			out = append(out, obj{"id": v.ID, "at": v.At, "model": v.Model, "member": v.Member, "key_id": v.KeyID, "state": v.State, "progress": v.Progress, "seconds": v.Asked})
+		}
+	}
+	return obj{"videos": out}, nil
 }
 
 // live sends finished requests as they happen, and a nudge every few seconds.

@@ -69,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 	for _, v := range []caps.Service{caps.Videos, caps.VideoEdits, caps.VideoExtensions} {
 		mux.HandleFunc("POST "+v.Path(), s.makeVideo(v))
 	}
+	mux.HandleFunc("POST /v1/videos/{id}/remix", s.makeVideo(caps.VideoEdits))
 	mux.HandleFunc("GET /v1/videos", s.listVideos)
 	mux.HandleFunc("GET /v1/videos/{id}", s.oneVideo)
 	mux.HandleFunc("DELETE /v1/videos/{id}", s.deleteVideo)

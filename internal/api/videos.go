@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -222,7 +224,20 @@ func (s *Server) begin(w http.ResponseWriter, r *http.Request, service caps.Serv
 	if fail != nil {
 		return nil, false, fail
 	}
-	req, fail := media.Read(service, r.Header.Get("Content-Type"), raw)
+	kind := r.Header.Get("Content-Type")
+	if id := r.PathValue("id"); id != "" { // OpenAI's older way to ask for an edit
+		var in map[string]jsontext.Value
+		if err := json.Unmarshal(raw, &in, lenient); err != nil || in == nil {
+			return nil, false, invalid("The request body has to be a JSON object.")
+		}
+		in["video"] = encode(map[string]string{"id": id})
+		out, err := json.Marshal(in, json.Deterministic(true), lenient)
+		if err != nil {
+			return nil, false, invalid("The request body is not valid: " + err.Error())
+		}
+		raw, kind = out, "application/json"
+	}
+	req, fail := media.Read(service, kind, raw)
 	if fail != nil {
 		return nil, false, fail
 	}

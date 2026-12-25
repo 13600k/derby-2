@@ -104,6 +104,26 @@ function Setup({ name, plain, onClose }: { name: string; plain?: string; onClose
     rerank: `reply = client.post("/rerank", cast_to=object, body={\n    "model": "${model}",\n    "query": "Which animal is fast?",\n    "documents": ["A horse", "A snail"],\n})\nprint(reply["results"])`,
     transcription: `with open("speech.wav", "rb") as f:\n    reply = client.audio.transcriptions.create(model="${model}", file=f)\nprint(reply.text)`,
     speech: `with client.audio.speech.with_streaming_response.create(\n    model="${model}", voice="${first(voice, 'alloy')}", input="Hello", response_format="${first(file, 'mp3')}",\n) as reply:\n    reply.stream_to_file("hello.${first(file, 'mp3')}")`,
+    realtime: `# pip install "openai[realtime]"
+with client.realtime.connect(model="${model}") as talk:
+    talk.session.update(session={"type": "realtime", "output_modalities": ["text"]})
+    talk.conversation.item.create(item={
+        "type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": "Hello"}],
+    })
+    talk.response.create()
+    for event in talk:
+        if event.type == "response.output_text.delta":
+            print(event.delta, end="")
+        elif event.type == "response.done":
+            break`,
+    video: `# OpenAI marks this part of its SDK as deprecated, because its own video
+# service is gone. It still works here.
+video = client.videos.create_and_poll(model="${model}", prompt="A horse on a beach")
+if video.status == "completed":
+    client.videos.download_content(video.id).write_to_file("horse.mp4")
+else:
+    print(video.error)`,
     image: `reply = client.images.generate(model="${model}", prompt="A horse at sunrise")\nopen("horse.png", "wb").write(base64.b64decode(reply.data[0].b64_json))`,
   };
   const text: Record<string, string> = {

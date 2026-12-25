@@ -33,12 +33,14 @@ export const reasons: Record<string, string> = {
   too_long: 'Conversation too long', policy: 'Refused by the provider', reasoning_rejected: 'Earlier reasoning refused',
   bad_request: 'Request not accepted', all_resting: 'No member available', denied: 'Agent’s key no longer valid', limited: 'Key limit reached',
   loop: 'Stopped, going in circles', agent_left: 'Agent hung up', vectors_differ: 'Different vectors',
+  session_expired: 'Session ran out', member_lost: 'Member lost the video', cancelled: 'Stopped by the agent',
 };
 export const reason = (c: string) => reasons[c] ?? c;
 
 export const formats: Record<string, string> = { chat: 'Chat Completions', responses: 'Responses', messages: 'Anthropic Messages', gemini: 'Gemini' };
 export const services: Record<string, string> = {
   embeddings: 'Embeddings', rerank: 'Rerank', transcriptions: 'Transcriptions', translations: 'Audio translations', speech: 'Speech', images: 'Images', image_edits: 'Image edits',
+  realtime: 'Realtime', videos: 'Videos', video_edits: 'Video edits', video_extensions: 'Video extensions',
 };
 export const apiName = (a: string) => formats[a] ?? services[a] ?? (a === 'completions' ? 'Completions' : a);
 
@@ -46,7 +48,7 @@ export const apiName = (a: string) => formats[a] ?? services[a] ?? (a === 'compl
 export function work(r: Request): string {
   const u = r.detail.used ?? {};
   return [
-    u.texts && count(u.texts, 'text'), u.documents && count(u.documents, 'document'), u.seconds && `${ms(u.seconds * 1000)} of audio`,
+    u.texts && count(u.texts, 'text'), u.documents && count(u.documents, 'document'), u.seconds && `${ms(u.seconds * 1000)} of ${r.api.startsWith('video') ? 'video' : 'audio'}`,
     u.characters && count(u.characters, 'character'), u.images && count(u.images, 'picture'),
   ].filter(Boolean).join(', ');
 }

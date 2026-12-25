@@ -317,6 +317,8 @@ func (l *live) knows() string {
 // are still taken meanwhile.
 func (l *live) answer(ctx context.Context, in obj) {
 	mode := l.s.mode(l.model)
+	mods, _ := change(l.session, in)["output_modalities"].([]any)
+	writes := len(mods) == 1 && mods[0] == "text"
 	ctx, l.reply = context.WithCancel(ctx)
 	resp, item := l.id("resp"), l.id("item")
 	text := l.s.Name + " knows: " + l.knows()
@@ -326,10 +328,10 @@ func (l *live) answer(ctx context.Context, in obj) {
 	tools, _ := l.session["tools"].([]any)
 	call := mode == Tool && len(tools) > 0 && (len(l.items) == 0 || l.items[len(l.items)-1]["type"] != "function_call_output")
 	delay := l.s.Delay
-	go l.speak(ctx, mode, resp, item, text, call, tools, delay)
+	go l.speak(ctx, mode, resp, item, text, call, writes, tools, delay)
 }
 
-func (l *live) speak(ctx context.Context, mode, resp, item, text string, call bool, tools []any, delay time.Duration) {
+func (l *live) speak(ctx context.Context, mode, resp, item, text string, call, writes bool, tools []any, delay time.Duration) {
 	say := func(ev obj) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -374,7 +376,7 @@ func (l *live) speak(ctx context.Context, mode, resp, item, text string, call bo
 	say(obj{"type": "response.output_item.added", "response_id": resp, "output_index": 0, "item": empty})
 	say(obj{"type": "conversation.item.added", "previous_item_id": nil, "item": empty})
 	at := obj{"response_id": resp, "item_id": item, "output_index": 0, "content_index": 0}
-	say(change(at, obj{"type": "response.content_part.added", "part": obj{"type": "output_audio", "transcript": ""}}))
+	say(change(at, obj{"type": "response.content_part.added", "part": map[bool]obj{false: {"type": "output_audio", "transcript": ""}, true: {"type": "output_text", "text": ""}}[writes]}))
 	said := ""
 	for i := range 4 {
 		if i == 2 {
@@ -397,6 +399,10 @@ func (l *live) speak(ctx context.Context, mode, resp, item, text string, call bo
 		}
 		piece := text[len(text)*i/4 : len(text)*(i+1)/4]
 		said += piece
+		if writes {
+			say(change(at, obj{"type": "response.output_text.delta", "delta": piece}))
+			continue
+		}
 		if !l.s.Voice.Plain {
 			say(change(at, obj{"type": "response.output_audio_transcript.delta", "delta": piece}))
 		}
@@ -406,11 +412,15 @@ func (l *live) speak(ctx context.Context, mode, resp, item, text string, call bo
 	if l.s.Voice.Plain {
 		part["transcript"] = ""
 	}
+	done := "response.output_audio.done"
+	if writes {
+		part, done = obj{"type": "output_text", "text": said}, "response.output_text.done"
+	}
 	it := change(empty, obj{"status": "completed", "content": []any{part}})
 	l.mu.Lock()
 	l.items = append(l.items, it)
 	l.mu.Unlock()
-	say(change(at, obj{"type": "response.output_audio.done"}))
+	say(change(at, obj{"type": done}))
 	say(obj{"type": "response.output_item.done", "response_id": resp, "output_index": 0, "item": it})
 	say(obj{"type": "conversation.item.done", "previous_item_id": nil, "item": it})
 	end("completed", nil, it)

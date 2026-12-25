@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
-import { call, enc, get, isPlan, known, labelOf, typeOf, typesFor, useAction, useChanges, type Endpoint, type Fact, type Field as CapField, type Found, type Member, type Model, type Test, type Type, type View } from '../api';
-import { compact, count, formats, moment, ms, num, percent, show, sources } from '../format';
+import { call, enc, get, isPlan, known, labelOf, typeOf, typesFor, useAction, useChanges, type Endpoint, type Fact, type Field as CapField, type Film, type Found, type Member, type Model, type Test, type Type, type View } from '../api';
+import { ago, compact, count, formats, moment, ms, num, percent, show, sources } from '../format';
 import { RequestTable } from './traffic';
-import { A, Button, Check, Condition, Confirm, Copy, Dialog, Empty, Field, Icon, Input, NumberInput, Page, Problem, Runner, Runners, Select, go, useShared } from '../ui';
+import { A, Button, Check, Condition, Confirm, Copy, Dialog, Empty, Field, Icon, Input, NumberInput, Page, Problem, Runner, Runners, Select, ServedBy, go, useShared } from '../ui';
 import type { Request } from '../api';
 
 const idShape = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
@@ -42,7 +42,7 @@ function EndpointChoice({ value, only, onChange }: { value: string; only?: Endpo
   return <Select label="Endpoint" value={value} onChange={onChange} options={(only ?? state.endpoints).map((e) => [e.id, e.name])} />;
 }
 
-const examples: Record<Type, string> = { '': 'coder', embedding: 'search', rerank: 'ranker', transcription: 'listener', speech: 'voice', image: 'painter' };
+const examples: Record<Type, string> = { '': 'coder', embedding: 'search', rerank: 'ranker', transcription: 'listener', speech: 'voice', image: 'painter', realtime: 'operator', video: 'studio' };
 
 export function NewModel({ onClose, endpoint, offer, guess }: { onClose: () => void; endpoint?: string; offer?: string; guess?: Type }) {
   const { state } = useShared();
@@ -105,7 +105,7 @@ const placements: [string, string, string][] = [
   ['cheapest', 'Cheapest', 'New conversations go to the member with the lowest price.'],
 ];
 /** The same for models without conversations. */
-const placementsOf = (m: Model) => (m.type ? placements.map(([v, t, h]): [string, string, string] => [v, t, h.replace('New conversations', 'Requests').replace('quickest first token lately', 'quickest answers lately')]) : placements);
+const placementsOf = (m: Model) => (m.type && m.type !== 'realtime' ? placements.map(([v, t, h]): [string, string, string] => [v, t, h.replace('New conversations', 'Requests').replace('quickest first token lately', 'quickest answers lately')]) : placements);
 const stickiness: [string, string, string][] = [
   ['cache', 'While its cache is warm', 'A conversation stays until the provider has probably forgotten its prompt, then goes back to your first choice.'],
   ['session', 'Until it ends', 'A conversation only moves when its member fails.'],
@@ -130,7 +130,7 @@ export function ModelPage({ id }: { id: string }) {
   };
   const ready = state.merged[id]?.ready ?? 0;
   const member = model.members.find((m) => m.id === editing);
-  const talks = !model.type, vectors = model.type === 'embedding', places = placementsOf(model);
+  const talks = !model.type, spoken = model.type === 'realtime', vectors = model.type === 'embedding', places = placementsOf(model);
 
   return (
     <Page title={<span className="modelname">{model.id}</span>}
@@ -141,7 +141,7 @@ export function ModelPage({ id }: { id: string }) {
         <div className="heading"><h2>Members</h2><Button kind="main" onClick={() => setDialog('member')}>Add member</Button></div>
         {!model.members.length ? <Empty title="Nobody serves this model yet"><p>Add a member so agents get an answer.</p></Empty> : (
           <div className="scroll"><table className="card">
-            <thead><tr><th className="order">Order</th><th>Member</th><th>Condition</th><th className="r">Running</th>{talks ? <><th className="r wide">Conversations</th><th className="r wide">First token</th><th className="r wide">Tokens/s</th><th className="r wide">From cache</th></> : <><th className="r wide">Answers in</th>{vectors && <th className="r">Alike</th>}</>}<th><span className="hidden">Actions</span></th></tr></thead>
+            <thead><tr><th className="order">Order</th><th>Member</th><th>Condition</th><th className="r">Running</th>{talks ? <><th className="r wide">Conversations</th><th className="r wide">First token</th><th className="r wide">Tokens/s</th><th className="r wide">From cache</th></> : <><th className="r wide">{model.type === 'video' ? 'A video takes' : 'Answers in'}</th>{vectors && <th className="r">Alike</th>}</>}<th><span className="hidden">Actions</span></th></tr></thead>
             <tbody>{model.members.map((m, i) => {
               const s = state.status[m.id], e = state.endpoints.find((x) => x.id === m.endpoint_id);
               return (
@@ -167,10 +167,11 @@ export function ModelPage({ id }: { id: string }) {
           : 'The first member that answers sets the vectors that all others have to match.'}</span>
           {model.reference && <Button onClick={() => setDialog('over')}>Start over</Button>}</div>}
       </section>
+      {model.type === 'video' && <Making model={id} />}
       <section>
         <h2>Routing</h2>
         <div className="grid">
-          <Select label={talks ? 'Where new conversations go' : 'Where requests go'} value={model.placement} onChange={(v) => save({ placement: v })} options={places.map(([v, t]) => [v, t])} hint={places.find((p) => p[0] === model.placement)?.[2]} />
+          <Select label={talks || spoken ? 'Where new conversations go' : 'Where requests go'} value={model.placement} onChange={(v) => save({ placement: v })} options={places.map(([v, t]) => [v, t])} hint={places.find((p) => p[0] === model.placement)?.[2]} />
           {talks && <Select label="How long they stay there" value={model.stickiness} onChange={(v) => save({ stickiness: v })} options={stickiness.map(([v, t]) => [v, t])} hint={stickiness.find((p) => p[0] === model.stickiness)?.[2]} />}
           <Select label="When every member is resting" value={String(model.hold_seconds)} onChange={(v) => save({ hold_seconds: Number(v) })} hint="Agents wait this long if a member will be back by then. Otherwise they get an error that says when to try again."
             options={[...new Set([0, 10, 30, 60, 120, model.hold_seconds])].sort((a, b) => a - b).map((n) => [String(n), n ? `Wait up to ${n} s` : 'Answer with an error at once'])} />
@@ -187,6 +188,28 @@ export function ModelPage({ id }: { id: string }) {
         <p>Do this only if you moved to another embedding model on purpose. The next member that answers sets the new vectors, and all others have to match it.</p><p>Search indexes made with the old vectors stop working and have to be made again.</p></Confirm>}
       {member && <MemberSettings model={model} member={member} onClose={() => setEditing('')} />}
     </Page>
+  );
+}
+
+/** Videos that are being made now. Their members keep a place for them. */
+function Making({ model }: { model: string }) {
+  const { state } = useShared();
+  const { data } = useQuery({ queryKey: ['requests', 'videos'], queryFn: get<{ videos: Film[] }>('/videos'), refetchInterval: 3000 });
+  const list = data?.videos.filter((v) => v.model === model) ?? [];
+  if (!list.length) return null;
+  return (
+    <section aria-label="Being made">
+      <h2>Being made</h2>
+      <div className="scroll"><table>
+        <thead><tr><th>Begun</th><th>Made by</th><th>Progress</th><th className="r wide">Length</th><th className="wide">API key</th></tr></thead>
+        <tbody>{list.map((v) => (
+          <tr key={v.id}><td className="num">{ago(v.at)}</td><td><ServedBy member={v.member} /></td>
+            <td className="num">{v.state === 'queued' ? 'Waiting' : v.progress > 0 ? percent(v.progress / 100) : 'Begun'}</td>
+            <td className="r wide">{v.seconds > 0 ? `${num(v.seconds)} s` : <span className="faint">not said</span>}</td>
+            <td className="wide">{state.keys.find((k) => k.id === v.key_id)?.name ?? 'Deleted key'}</td></tr>
+        ))}</tbody>
+      </table></div>
+    </section>
   );
 }
 const None = () => <span className="faint">none yet</span>;
@@ -215,7 +238,7 @@ function Told({ model }: { model: Model }) {
     <section>
       <div className="heading"><h2>What agents are told</h2>{!model.type && <Button kind="quiet" onClick={() => setAll(!all)}>{all ? 'Show the main ones' : `Show all ${own.length}`}</Button>}</div>
       <p className="hint">Only what holds for every member is advertised{model.window === 'largest' && ', except for the context window'}. Untick a member to see what would change without it. Nothing is saved.</p>
-      {untested.length > 0 && <p className="ask"><span>{busy ? 'Testing. Small servers can take a minute.' : model.type ? `${untested.map(name).join(', ')} ${untested.length === 1 ? 'has' : 'have'} not answered anything yet.${model.type === 'image' ? ' A test makes one picture each, which providers charge for.' : ''}` : `Not known yet whether ${untested.map(name).join(', ')} can call tools or reason.`}</span>
+      {untested.length > 0 && <p className="ask"><span>{busy ? 'Testing. Small servers can take a minute.' : model.type ? `${untested.map(name).join(', ')} ${untested.length === 1 ? 'has' : 'have'} not answered anything yet.${model.type === 'image' ? ' A test makes one picture each, which providers charge for.' : model.type === 'video' ? ' A test only checks the server and the key. It makes no video.' : ''}` : `Not known yet whether ${untested.map(name).join(', ')} can call tools or reason.`}</span>
         <Button busy={busy} onClick={() => run(() => Promise.all(untested.map((m) => call<{ works: boolean; problem?: string }>('POST', `/members/${m.id}/test`))).then((l) => { const bad = l.find((r) => !r.works); if (bad) throw new Error(bad.problem); }))}>{untested.length === 1 ? 'Test it' : 'Test them'}</Button></p>}
       <Problem>{error}</Problem>
       <div className="scroll"><table className="caps">
@@ -315,6 +338,7 @@ function MemberSettings({ model, member, onClose }: { model: Model; member: Memb
   const put = async (members: Member[]) => { if (await run(() => call('PUT', `/models/${enc(model.id)}`, { ...model, members }))) { void qc.invalidateQueries({ queryKey: ['preview'] }); onClose(); } };
   const below = { ...m.catalog, ...m.reported, ...m.tested };
   const info = typeOf(state, model.type), usual = state.timers[model.type || 'language']!;
+  const video = model.type === 'video', spoken = model.type === 'realtime';
   const timer = (k: keyof Member['timers'], label: string, hint: string) => <NumberInput label={`${label}, seconds`} value={m.timers[k]} onChange={(v) => set({ timers: { ...m.timers, [k]: v } })} placeholder={String(usual[k])} hint={hint} />;
   return (
     <Dialog wide title={<Runner endpoint={e} sub={<span className="mono">{member.model}</span>} />} onClose={onClose}>
@@ -322,20 +346,20 @@ function MemberSettings({ model, member, onClose }: { model: Model; member: Memb
         <div className="bar"><Condition s={s} detail={!result || result.works} />
           {isPlan(e) ? <span className="hint">Only Claude Code can test a plan. Send something from it, and the result shows here.</span> : <Button busy={test.busy} onClick={async () => setResult(await test.run(() => call('POST', `/members/${member.id}/test`)))}>{test.busy ? 'Testing, up to a minute' : 'Test it now'}</Button>}</div>
         <Problem>{test.error || (result && !result.works && result.problem)}</Problem>
-        {result?.works && <ul className="tests" aria-label="Test results">{result.tests.map((t) => <li key={t.name} className={t.result}><Icon name={t.result === 'yes' ? 'check' : t.result === 'no' ? 'stop' : 'look'} /><span>{t.name} {testNames[t.result]}{t.detail && <span className="sub">{t.detail}</span>}</span></li>)}</ul>}
+        {result?.works && <ul className="tests" aria-label="Test results">{result.tests.map((t) => <li key={t.name} className={t.result}><Icon name={t.result === 'yes' ? 'check' : t.result === 'no' ? 'stop' : 'look'} /><span>{t.name}: {testNames[t.result]}{t.detail && <span className="sub">{t.detail}</span>}</span></li>)}</ul>}
         {(m.rejects.length > 0 || (s?.learned.length ?? 0) > 0) && <p className="hint">Settings it does not accept, which the router leaves out: <span className="mono">{[...new Set([...m.rejects, ...(s?.learned ?? [])])].join(', ')}</span></p>}
 
         <Check label="Use this member" checked={m.enabled} onChange={(v) => set({ enabled: v })} hint="Untick it to stop sending requests here. Running replies finish." />
         <div className="grid">
-          <NumberInput label="Requests at the same time" value={m.max_concurrent} onChange={(v) => set({ max_concurrent: v })} placeholder={m.slots ? `${m.slots}, what the server has room for` : 'No limit'} hint={model.type ? 'More than this go to other members, or wait.' : 'More than this go to other members, or wait. Main agents go before their subagents, and conversations take turns.'} />
+          <NumberInput label={video ? 'Videos at the same time' : spoken ? 'Conversations at the same time' : 'Requests at the same time'} value={m.max_concurrent} onChange={(v) => set({ max_concurrent: v })} placeholder={m.slots ? `${m.slots}, what the server has room for` : 'No limit'} hint={model.type ? 'More than this go to other members, or wait.' : 'More than this go to other members, or wait. Main agents go before their subagents, and conversations take turns.'} />
           {!model.type && <Select label="API to use" value={m.format} onChange={(v) => set({ format: v as Member['format'] })} hint="Automatic avoids translating when the member speaks the agent’s API." options={[['', 'Automatic'], ...(e?.formats ?? []).map((f): [string, string] => [f, formats[f] ?? f])]} />}
         </div>
         <h3>Waiting times</h3>
         <div className="grid">
           {timer('connect', 'Connecting', 'Then the next member is tried.')}
-          {model.type ? timer('first_token', 'Answer', 'Until the answer starts to arrive.') : <>{timer('first_token', 'First token', 'Raise it for slow servers with long prompts.')}
+          {video ? timer('first_token', 'Taking a request', 'Making the video can take as long as it needs.') : model.type ? timer('first_token', 'Answer', 'Until the answer starts to arrive.') : <>{timer('first_token', 'First token', 'Raise it for slow servers with long prompts.')}
             {timer('thinking', 'Silent thinking', 'For models that reason without showing it.')}</>}
-          {timer('gap', model.type ? 'Within the answer' : 'Between tokens', 'Longer silence counts as a stall.')}
+          {!video && timer('gap', model.type ? 'Within the answer' : 'Between tokens', 'Longer silence counts as a stall.')}
         </div>
         <details><summary>Correct what is known about it</summary>
           <p className="hint">Your values win over everything else. Leave a field empty to use what was found.</p>

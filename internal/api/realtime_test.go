@@ -635,6 +635,25 @@ func TestHangingUpEndsTheSearch(t *testing.T) {
 	}
 }
 
+func TestATalkInWriting(t *testing.T) {
+	g := newVoice(t, 2)
+	p := g.talk()
+	p.send(`{"type":"session.update","session":{"type":"realtime","output_modalities":["text"]}}`, write("I live in Lisbon."), reply)
+	p.until("response.output_text.delta")
+	p.until("response.done")
+	g.fakes[0].Hangup(1011) // another member goes on, in writing too
+	p.send(write("Where?"), reply)
+	p.until("response.output_text.delta")
+	done := p.until("response.done")
+	part := done["response"].(obj)["output"].([]any)[0].(obj)["content"].([]any)[0].(obj)
+	if part["type"] != "output_text" || part["text"] != "b knows: I live in Lisbon.; a knows: I live in Lisbon.; Where?" {
+		t.Errorf("got %v", part)
+	}
+	if l := p.types(); slices.Contains(l, "response.output_audio.delta") {
+		t.Errorf("got sound: %v", l)
+	}
+}
+
 func TestATalkInWhichNothingIsSaid(t *testing.T) {
 	g := newVoice(t, 1)
 	g.s.Engine.Silence = 200 * time.Millisecond

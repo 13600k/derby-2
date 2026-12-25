@@ -411,6 +411,18 @@ func TestEditingAVideo(t *testing.T) {
 	if last := f[len(f)-1]; v["remixed_from_video_id"] != id || v["model"] != "film" || last.Fields["video"].(obj)["id"] != f[0].ID {
 		t.Errorf("%v became %v", v, last.Fields)
 	}
+	// OpenAI's SDK has a second way to ask for that.
+	v = g.video("POST", "/v1/videos/"+id+"/remix", `{"prompt":"Make it red"}`)
+	f = g.fakes[0].Films()
+	if last := f[len(f)-1]; v["remixed_from_video_id"] != id || last.Fields["video"].(obj)["id"] != f[0].ID || last.Fields["prompt"] != "Make it red" {
+		t.Errorf("%v became %v", v, last.Fields)
+	}
+	if res, _ := g.call("POST", "/v1/videos/"+id+"/remix", "{\"prompt\":\"\xff\",\"x\":[]}"); res.StatusCode != 200 {
+		t.Errorf("odd text: %d", res.StatusCode)
+	}
+	if res, _ := g.call("POST", "/v1/videos/"+id+"/remix", `[]`); res.StatusCode != 400 {
+		t.Errorf("not an object: %d", res.StatusCode)
+	}
 	// Another member has never heard of that ID, so it gets the video.
 	g.edit(func(e *store.Edit) { e.Models[1].Members[0].Enabled = false })
 	v = g.video("POST", "/v1/videos/extensions", `{"model":"film","prompt":"Go on","seconds":"6","video":{"id":"`+id+`"}}`)

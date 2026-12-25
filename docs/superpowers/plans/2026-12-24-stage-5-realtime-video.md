@@ -92,7 +92,7 @@ In `internal/media`, not in a package of its own, because it needs the same form
 
 ### Task 7: Web UI
 
-- [ ] The two types with their fields and services, video jobs that are running on the model page, realtime and video rows in Traffic, code samples. Browser tests.
+- [x] The two types with their fields and services, video jobs that are running on the model page, realtime and video rows in Traffic, code samples. Browser tests.
 
 ### Task 8: On hightide
 

@@ -10,7 +10,7 @@ export function Outcome({ r }: { r: Request }) {
   const bad = r.class && r.class !== 'agent_left';
   return (
     <span className="outcome">
-      {r.class ? <span className={bad ? 'condition bad' : 'faint'}>{bad && <Icon name="stop" />}<span>{reason(r.class)}</span></span> : <span>Answered</span>}
+      {r.class ? <span className={bad ? 'condition bad' : 'faint'}>{bad && <Icon name="stop" />}<span>{reason(r.class)}</span></span> : <span>{r.stop === 'running' ? 'Being made' : 'Answered'}</span>}
       {r.tries > 1 && <span className="tag"><Icon name="move" />{count(r.tries, 'attempt')}</span>}
       {r.flags.includes('shortened') && <span className="tag"><Icon name="fold" />Shortened</span>}
       {r.flags.includes('loop') && <span className="tag"><Icon name="loop" />Loop</span>}
@@ -45,10 +45,10 @@ export function RequestTable({ list, without }: { list: Request[]; without?: 'mo
             <td className="wide">{who(r)}</td>
             <td className="r wide">{ms(r.first_token_ms)}</td>
             <td className="r wide">{ms(r.duration_ms)}</td>
-            {work(r) ? <td className="r wide">{work(r)}{inputOf(r) > 0 && <span className="sub">{count(inputOf(r), 'token')}</span>}</td>
+            {r.stop === 'running' ? <td className="wide" /> : work(r) ? <td className="r wide">{work(r)}{inputOf(r) > 0 && <span className="sub">{count(inputOf(r), 'token')}</span>}</td>
               : <td className="r wide">{about(r)}{compact(inputOf(r))}{r.cache_read > 0 && <span className="sub">{percent(r.cache_read / inputOf(r))} cached</span>}</td>}
-            <td className="r wide">{work(r) && !r.output ? '' : <>{about(r)}{compact(r.output)}</>}</td>
-            <td className="r wide"><Cost cost={r.cost} members={r.member ? [r.member] : []} /></td>
+            <td className="r wide">{(work(r) || r.stop === 'running') && !r.output ? '' : <>{about(r)}{compact(r.output)}</>}</td>
+            <td className="r wide">{r.stop !== 'running' && <Cost cost={r.cost} members={r.member ? [r.member] : []} />}</td>
           </tr>
         ))}</tbody>
       </table></div>
@@ -97,10 +97,10 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
             <div><dt>Client</dt><dd>{who(r)}</dd></div>
             {r.session && <div><dt>Conversation</dt><dd><A to={`/traffic?session=${enc(r.session)}`} onClick={onClose}>See all its requests</A></dd></div>}
             {work(r) && <div><dt>Worked on</dt><dd>{work(r)}</dd></div>}
-            {(!work(r) || inputOf(r) > 0) && <div><dt>Tokens in</dt><dd>{about(r)}{num(inputOf(r))}{r.cache_read > 0 && `, ${num(r.cache_read)} from cache`}{r.cache_write > 0 && `, ${num(r.cache_write)} written to it`}</dd></div>}
-            {(!work(r) || r.output > 0) && <div><dt>Tokens out</dt><dd>{about(r)}{num(r.output)}{r.reasoning > 0 && `, ${num(r.reasoning)} of them reasoning`}</dd></div>}
-            <div><dt>Cost</dt><dd><Cost cost={r.cost} members={r.member ? [r.member] : []} /></dd></div>
-            <div><dt>Took</dt><dd>{ms(r.duration_ms) || 'under 1 ms'}{r.detail.waited_ms > 0 && `, of which ${ms(r.detail.waited_ms)} waiting for a member`}</dd></div>
+            {(!work(r) && r.stop !== 'running' || inputOf(r) > 0) && <div><dt>Tokens in</dt><dd>{about(r)}{num(inputOf(r))}{r.cache_read > 0 && `, ${num(r.cache_read)} from cache`}{r.cache_write > 0 && `, ${num(r.cache_write)} written to it`}</dd></div>}
+            {(!work(r) && r.stop !== 'running' || r.output > 0) && <div><dt>Tokens out</dt><dd>{about(r)}{num(r.output)}{r.reasoning > 0 && `, ${num(r.reasoning)} of them reasoning`}</dd></div>}
+            {r.stop !== 'running' && <div><dt>Cost</dt><dd><Cost cost={r.cost} members={r.member ? [r.member] : []} /></dd></div>}
+            <div><dt>{r.stop === 'running' ? 'Took to begin' : 'Took'}</dt><dd>{ms(r.duration_ms) || 'under 1 ms'}{r.detail.waited_ms > 0 && `, of which ${ms(r.detail.waited_ms)} waiting for a member`}</dd></div>
             {r.detail.dropped.length > 0 && <div><dt>Settings left out</dt><dd className="mono">{r.detail.dropped.join(', ')}</dd></div>}
             {r.detail.loop && <div><dt>Loop</dt><dd>{r.detail.loop.kind === 'repeat' ? `${r.detail.loop.tool} gave the same result ${r.detail.loop.count} times` : `The same few calls came round ${r.detail.loop.count} times`} ({loops[state.keys.find((k) => k.id === r.key_id)?.loop ?? 'flag']})</dd></div>}
             <div><dt>Request ID</dt><dd className="mono">{r.id}</dd></div>

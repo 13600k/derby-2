@@ -3,8 +3,8 @@ import { useCallback, useRef, useState } from 'react';
 
 export type Format = 'chat' | 'responses' | 'messages' | 'gemini';
 /** What a model is for. Empty means a language model. */
-export type Type = '' | 'embedding' | 'rerank' | 'transcription' | 'speech' | 'image';
-export type Service = 'embeddings' | 'rerank' | 'transcriptions' | 'translations' | 'speech' | 'images' | 'image_edits';
+export type Type = '' | 'embedding' | 'rerank' | 'transcription' | 'speech' | 'image' | 'realtime' | 'video';
+export type Service = 'embeddings' | 'rerank' | 'transcriptions' | 'translations' | 'speech' | 'images' | 'image_edits' | 'realtime' | 'videos' | 'video_edits' | 'video_extensions';
 export type Fact = { v: unknown; source: 'catalog' | 'reported' | 'tested' | 'override' };
 export type Facts = Record<string, Fact>;
 
@@ -71,6 +71,8 @@ export type Request = {
   flags: string[];
   detail: { attempts: Attempt[]; dropped: string[]; message: string; waited_ms: number; loop: { kind: string; tool: string; count: number } | null; used?: Used };
 };
+/** A video that is being made. */
+export type Film = { id: string; at: string; model: string; member: string; key_id: string; state: string; progress: number; seconds: number };
 export type Session = {
   id: string; key_id: string; client: string; model: string; first: string; last: string; requests: number; agents: number;
   failed: number; moved: number; flagged: number; members: string[]; input: number; cache_read: number; output: number; cost: number;

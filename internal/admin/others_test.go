@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -154,5 +155,29 @@ func TestBrokenOtherModel(t *testing.T) {
 	}
 	if status, _, _ := g.call("POST", "/api/members/nothing/test", obj{}); status != http.StatusNotFound {
 		t.Errorf("got %d", status)
+	}
+}
+
+func TestVideosInTheMaking(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.signIn()
+	id := g.addOther(caps.Video, "studio")[0]
+	k := g.must("POST", "/api/keys", obj{"name": "x", "loop": "flag"})
+	g.fake.Set("", fakellm.SlowFirst)
+	req, _ := http.NewRequestWithContext(t.Context(), "POST", g.agents+"/v1/videos", strings.NewReader(`{"model":"my-video","prompt":"a private wish","seconds":"4"}`))
+	req.Header.Set("Authorization", "Bearer "+k["key"].(string))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatal(res, err)
+	}
+	res.Body.Close()
+	l := g.must("GET", "/api/videos", nil)["videos"].([]any)
+	if len(l) != 1 {
+		t.Fatalf("got %v", l)
+	}
+	v := l[0].(map[string]any)
+	if v["model"] != "my-video" || v["member"] != id || v["seconds"] != 4.0 || v["key_id"] != k["id"] || v["state"] != "queued" || strings.Contains(fmt.Sprint(v), "wish") {
+		t.Errorf("got %v", v)
 	}
 }
