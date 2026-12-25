@@ -21,6 +21,9 @@ type Load struct {
 	Slots  int           // how many it runs at once, if the program says so
 	Shy    bool          // it tells the window only of a loaded model, like an older Ollama
 	Linger time.Duration // how long it goes on after a caller hung up
+	// Several makes a llama.cpp server start another one for each model, and say
+	// most only about a model that is loaded.
+	Several bool
 
 	mu        sync.Mutex
 	running   int // from elsewhere
@@ -69,13 +72,20 @@ func (l *Load) begin(r *http.Request) (end func()) {
 
 func (l *Load) serve(w http.ResponseWriter, r *http.Request) bool {
 	paths := map[string][]string{"llamacpp": {"/props", "/slots"}, "vllm": {"/metrics"}, "sglang": {"/metrics"}, "ollama": {"/api/ps", "/api/show"}, "lmstudio": {"/api/v1/models"}}[l.As]
+	if l.Several {
+		paths = append(paths, "/models", "/v1/models")
+	}
 	at := slices.Index(paths, r.URL.Path)
 	if at < 0 {
 		return false
 	}
+	about := r.URL.Query()
 	l.mu.Lock()
-	if at == 0 {
+	if at == 0 && !about.Has("model") {
 		l.questions++
+	}
+	if about.Has("model") && about.Get("autoload") != "false" {
+		l.cold = false // a question loads the model too
 	}
 	running, waiting, window, cold, hanging := l.running+l.own, l.waiting, l.window, l.cold, l.hanging
 	l.mu.Unlock()
@@ -84,9 +94,39 @@ func (l *Load) serve(w http.ResponseWriter, r *http.Request) bool {
 		<-r.Context().Done()
 		return true
 	}
+	if l.Several {
+		refuse := func(why string) {
+			reply(w, 400, obj{"error": obj{"code": 400, "message": why, "type": "invalid_request_error"}})
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/models"):
+			state := "loaded"
+			if cold {
+				state = "unloaded"
+			}
+			reply(w, 200, obj{"object": "list", "data": []obj{{"id": name, "object": "model", "status": obj{"value": state}, "architecture": obj{"input_modalities": []string{"text"}, "output_modalities": []string{"text"}}, "context_length": window}}})
+			return true
+		case at == 0 && !about.Has("model"):
+			reply(w, 200, obj{"role": "router", "default_generation_settings": obj{"n_ctx": 0}})
+			return true
+		case !about.Has("model"):
+			refuse("model name is missing from the request")
+			return true
+		case about.Get("model") != name:
+			refuse("model '" + about.Get("model") + "' not found")
+			return true
+		case cold:
+			refuse("model is not loaded")
+			return true
+		}
+	}
 	switch r.URL.Path {
 	case "/props":
-		reply(w, 200, obj{"total_slots": l.Slots, "endpoint_slots": true, "endpoint_metrics": false, "is_sleeping": cold})
+		out := obj{"total_slots": l.Slots, "endpoint_slots": true, "endpoint_metrics": false, "is_sleeping": cold}
+		if l.Several {
+			out["default_generation_settings"], out["chat_template_caps"] = obj{"n_ctx": window}, obj{"supports_tools": true, "reasoning_effort_levels": []string{"low", "high"}, "reasoning_effort_rejected": []string{"max"}}
+		}
+		reply(w, 200, out)
 	case "/slots":
 		out := []obj{}
 		for i := range l.Slots {

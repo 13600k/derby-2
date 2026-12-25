@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -196,17 +197,21 @@ func (c *Catalog) save(cfg *store.Config, apply func(*store.Config) bool) error 
 	return c.Store.Update("router", "model facts refreshed", "", func(e *store.Edit) error { apply(e.Config); return nil })
 }
 
-// fill sets what the catalog and the endpoint say about a member. With keep, the
-// last window of a model that isn't loaded now still stands.
+// fill sets what the catalog and the endpoint say about a member. With keep, what
+// the endpoint said when the model was loaded still stands.
 func (c *Catalog) fill(e *store.Endpoint, m *store.Member, typ caps.Type, list offered, keep bool) (changed bool) {
 	if facts := c.Facts(e.Kind, m.Model, typ); !reflect.DeepEqual(facts, m.Catalog) && (len(facts) > 0 || len(m.Catalog) > 0) {
 		m.Catalog, changed = facts, true
 	}
 	if f, ok := list[m.Model]; ok {
-		if was, known := m.Reported["context_window"]; known && keep && upstream.KindOf(e.Kind).Loads {
-			if _, told := f.Reported["context_window"]; !told { // it isn't loaded now
-				f.Reported = maps.Clone(f.Reported)
-				f.Reported["context_window"] = was
+		if keep && f.Cold {
+			now := f.Reported
+			f.Reported, f.Slots = maps.Clone(m.Reported), cmp.Or(f.Slots, m.Slots)
+			if f.Reported == nil {
+				f.Reported = caps.Set{}
+			}
+			if maps.Copy(f.Reported, now); len(f.Rejects) == 0 {
+				f.Rejects = m.Rejects
 			}
 		}
 		if !reflect.DeepEqual(f.Reported, m.Reported) && (len(f.Reported) > 0 || len(m.Reported) > 0) {

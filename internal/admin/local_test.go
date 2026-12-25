@@ -66,7 +66,7 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-// box is an Ollama whose settings someone can change.
+// box is a server of someone who changes its settings.
 type box struct {
 	*fakellm.Load
 	g      *rig
@@ -75,9 +75,9 @@ type box struct {
 	down   atomic.Bool
 }
 
-func (g *rig) addBox(shy bool) *box {
+func (g *rig) addBox(l *fakellm.Load) *box {
 	g.t.Helper()
-	b := &box{Load: &fakellm.Load{As: "ollama", Shy: shy}, g: g}
+	b := &box{Load: l, g: g}
 	b.Resize(4096)
 	b.Unload()
 	fake := fakellm.New(fakellm.Options{Name: "box", Load: b.Load})
@@ -92,7 +92,7 @@ func (g *rig) addBox(shy bool) *box {
 		fake.ServeHTTP(w, r)
 	}))
 	g.t.Cleanup(srv.Close)
-	b.id = g.must("POST", "/api/endpoints", obj{"name": "Mac mini", "kind": "ollama", "base_url": srv.URL + "/v1", "formats": []dialect.Format{dialect.Chat}, "auth": "none", "enabled": true})["id"].(string)
+	b.id = g.must("POST", "/api/endpoints", obj{"name": "Mac mini", "kind": l.As, "base_url": srv.URL + "/v1", "formats": []dialect.Format{dialect.Chat}, "auth": "none", "enabled": true})["id"].(string)
 	g.must("POST", "/api/models", obj{"id": "local", "placement": "order", "stickiness": "cache", "members": []obj{{"endpoint_id": b.id, "model": "ok", "enabled": true}}})
 	return b
 }
@@ -110,7 +110,7 @@ func TestCheckAgain(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
 	g.setUp()
-	b := g.addBox(false)
+	b := g.addBox(&fakellm.Load{As: "ollama"})
 	if b.window() != 4096 {
 		t.Fatal(b.window())
 	}
@@ -141,7 +141,7 @@ func TestWindowAfterATest(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
 	g.setUp()
-	b := g.addBox(true)
+	b := g.addBox(&fakellm.Load{As: "ollama", Shy: true})
 	if b.window() != "unknown" {
 		t.Fatal(b.window())
 	}
@@ -152,5 +152,33 @@ func TestWindowAfterATest(t *testing.T) {
 	b.down.Store(true)
 	if g.must("POST", "/api/members/"+b.member().ID+"/test", obj{}); b.window() != 4096 {
 		t.Errorf("a failed test changed the window to %v", b.window())
+	}
+}
+
+// A llama.cpp server with several models says most about one that is loaded. That
+// still counts after the model made room for another one.
+func TestFactsOfAModelThatIsUnloaded(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.setUp()
+	b := g.addBox(&fakellm.Load{As: "llamacpp", Several: true, Slots: 2})
+	known := func() bool {
+		m := b.member()
+		levels, _ := m.Reported.List("reasoning_efforts")
+		return m.Reported["tools"].V == true && len(levels) == 2 && len(m.Rejects) > 0 && m.Slots == 2
+	}
+	if b.window() != 4096 || known() {
+		t.Fatalf("%+v", b.member())
+	}
+	if out := g.must("POST", "/api/members/"+b.member().ID+"/test", obj{}); out["works"] != true || !known() {
+		t.Fatalf("after a test: %+v", b.member())
+	}
+	b.Unload()
+	b.Resize(8192)
+	if err := g.s.Catalog.Refresh(t.Context()); err != nil || !known() || b.window() != 8192 {
+		t.Errorf("%v, after it was unloaded: %+v", err, b.member())
+	}
+	if g.must("POST", "/api/endpoints/"+b.id+"/refresh", nil); known() || b.window() != 8192 {
+		t.Errorf("after someone changed it: %+v", b.member())
 	}
 }

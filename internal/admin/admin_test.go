@@ -365,7 +365,7 @@ func TestWindowOfAnUnloadedModel(t *testing.T) {
 	c, m := &Catalog{}, &store.Member{Model: "q"}
 	e := &store.Endpoint{ID: "e", Kind: "lmstudio"}
 	for i, step := range []struct{ told, want int }{{0, 0}, {8192, 8192}, {0, 8192}, {4096, 4096}, {0, 4096}} {
-		f := upstream.Found{ID: "q", Reported: caps.Set{}}
+		f := upstream.Found{ID: "q", Reported: caps.Set{}, Cold: step.told == 0}
 		f.Reported.Put("tools", true, caps.Reported)
 		f.Reported.Put("context_window", step.told, caps.Reported)
 		list := offered{"q": f}

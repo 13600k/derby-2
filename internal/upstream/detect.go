@@ -29,6 +29,8 @@ type Found struct {
 	Rejects  []string  `json:"rejects"`
 	Slots    int       `json:"slots"` // how many requests its server runs at once, 0 if unknown
 	Type     caps.Type `json:"type"`  // a guess, unless the server has only one use
+	// Cold means that the server would say more about it if it were loaded.
+	Cold bool `json:"-"`
 }
 
 type Detected struct {
@@ -225,6 +227,10 @@ type listed struct {
 		FType   string `json:"ftype"`
 	} `json:"meta"`
 	Capabilities map[string]any `json:"capabilities"`
+	// Status is what llama.cpp adds when it starts a server for each model.
+	Status *struct {
+		Value string `json:"value"`
+	} `json:"status"`
 }
 
 // UnmarshalJSON reads each field on its own. Servers disagree about types, and
@@ -321,8 +327,18 @@ func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) (
 		}
 	}
 	switch {
+	case e.Kind == "llamacpp" && slices.ContainsFunc(list.Data, func(l listed) bool { return l.Status != nil }):
+		var wg sync.WaitGroup
+		for i := range out {
+			if !out[i].Cold { // a question must not load a model
+				wg.Go(func() {
+					c.llamaProps(ctx, e, secret, "?"+url.Values{"model": {out[i].ID}, "autoload": {"false"}}.Encode(), &out[i])
+				})
+			}
+		}
+		wg.Wait()
 	case e.Kind == "llamacpp" && len(out) == 1:
-		c.llamaProps(ctx, e, secret, &out[0])
+		c.llamaProps(ctx, e, secret, "", &out[0])
 	case e.Kind == "ollama":
 		c.ollama(ctx, e, secret, out)
 	case e.Kind == "lmstudio":
@@ -372,6 +388,7 @@ func (l listed) found(kind string) Found {
 		put("quantization", l.Meta.FType)
 	}
 	put("quantization", l.Quant)
+	f.Cold = kind == "llamacpp" && l.Status != nil && l.Status.Value != "loaded"
 	if l.Thinking != nil {
 		put("reasoning", *l.Thinking)
 	}
@@ -465,10 +482,11 @@ func claude(tree map[string]any, put func(string, any)) (rejects []string) {
 	return rejects
 }
 
-// llamaProps reads what llama.cpp says about its one loaded model.
-func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret string, f *Found) {
+// llamaProps reads what llama.cpp says about a model that is loaded. The query
+// names it if there are several.
+func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret, query string, f *Found) {
 	s := f.Reported
-	status, _, body, err := c.get(ctx, e, secret, strings.TrimSuffix(e.BaseURL, "/v1")+"/props")
+	status, _, body, err := c.get(ctx, e, secret, rootOf(e)+"/props"+query)
 	var p struct {
 		Settings struct {
 			Context int `json:"n_ctx"`
@@ -480,7 +498,7 @@ func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret strin
 		Template   map[string]any `json:"chat_template_caps"`
 		Voices     jsontext.Value `json:"voices"`
 	}
-	if err != nil || status != 200 {
+	if f.Cold = err != nil || status != 200; f.Cold {
 		return
 	}
 	if err := json.Unmarshal(body, &p); err != nil {

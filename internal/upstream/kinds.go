@@ -28,8 +28,8 @@ type Kind struct {
 	// Cuts lists the APIs in which a conversation that is too long loses its
 	// oldest messages without a word, or may do so.
 	Cuts []dialect.Format `json:"-"`
-	// Loads marks programs that load a model when it is asked for, and unload it
-	// again later.
+	// Loads marks programs that may load a model only when it is asked for, and
+	// unload it again later.
 	Loads bool `json:"-"`
 	// FetchMedia means the router downloads linked images itself, because the
 	// server can't, or must not be sent to addresses an agent chose.
@@ -80,7 +80,7 @@ var Kinds = []Kind{
 	{ID: "jina", Name: "Jina AI", BaseURL: "https://api.jina.ai/v1", Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "bearer", Directory: "jina"},
 	{ID: "vllm", Name: "vLLM", Formats: []dialect.Format{chat, responses, messages}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits, caps.Realtime, caps.Videos}, Auth: "none", Own: true, Reasoning: "reasoning", FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
 	{ID: "sglang", Name: "SGLang", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "none", Own: true, Reasoning: "reasoning_content", FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "llamacpp", Name: "llama.cpp", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Speaking, caps.Realtime}, Auth: "none", Own: true, Reasoning: "reasoning_content", FetchMedia: true, CacheTTL: time.Hour, Rejects: llamaRejects},
+	{ID: "llamacpp", Name: "llama.cpp", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Speaking, caps.Realtime}, Auth: "none", Own: true, Reasoning: "reasoning_content", Loads: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: llamaRejects},
 	{ID: "ollama", Name: "Ollama", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Reasoning: "reasoning", Loads: true, Cuts: []dialect.Format{chat, messages}, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
 	{ID: "lmstudio", Name: "LM Studio", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Reasoning: "reasoning_content", Loads: true, Cuts: []dialect.Format{chat, messages, responses}, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
 	{ID: "whispercpp", Name: "whisper.cpp", Services: []caps.Service{caps.Transcriptions, caps.Translations}, Auth: "none", Own: true, FetchMedia: true},

@@ -56,6 +56,9 @@ func models(t *testing.T, e *store.Endpoint) map[string]Found {
 	}
 	out := map[string]Found{}
 	for _, f := range got {
+		if _, told := f.Reported["context_window"]; e.Kind != "llamacpp" && f.Cold == told {
+			t.Errorf("without a window now, the one it told before must stand: %+v", f)
+		}
 		out[f.ID] = f
 	}
 	return out
@@ -208,6 +211,71 @@ func TestLMStudioFacts(t *testing.T) {
 
 	if got = models(t, serve(map[string]string{"/v1/models": list})); len(got) != 5 { // without either
 		t.Errorf("%v", got)
+	}
+}
+
+// What llama.cpp b13642 answers when it starts a server for each model. It says
+// most about a model that is loaded, and a question without autoload=false would
+// load one.
+func TestLlamaWithSeveralModels(t *testing.T) {
+	const (
+		router   = `{"role":"router","max_instances":4,"models_autoload":true,"model_alias":"llama-server","model_path":"none","default_generation_settings":{"params":null,"n_ctx":0},"build_info":"b13642-b580dc116"}`
+		nameless = `{"error":{"code":400,"message":"model name is missing from the request","type":"invalid_request_error"}}`
+		cold     = `{"error":{"code":400,"message":"model is not loaded","type":"invalid_request_error"}}`
+		props    = `{"default_generation_settings":{"n_ctx":2048},"total_slots":2,"model_ftype":"Q4_K - Medium","modalities":{"vision":true,"video":false,"audio":false},"chat_template_caps":{"supports_parallel_tool_calls":true,"supports_tools":true,"reasoning_effort_levels":["low","high"],"reasoning_effort_rejected":["max"]},"is_sleeping":false}`
+	)
+	model := func(id, status, more string) string {
+		return `{"id":"` + id + `","object":"model","owned_by":"llamacpp","status":{"value":"` + status + `"},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"context_length":2048` + more + `}`
+	}
+	hot, off := model("Qwen3-0.6B-Q4_K_M", "loaded", `,"meta":{"n_ctx":2048,"n_embd":1024,"ftype":"Q4_K - Medium"}`), model("Qwen3-0.6B-Q8_0", "unloaded", "")
+	for name, list := range map[string]string{"several": hot + "," + off + "," + model("bge-small-f16", "unloaded", "") + "," + model("jina-rerank-q8", "loading", ""), "just one": off} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			status, body := 404, `{"error":{"code":404,"message":"File Not Found","type":"not_found_error"}}`
+			switch q := r.URL.Query(); {
+			case r.Method == "POST" && slices.Contains([]string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/embeddings", "/v1/rerank", "/v1/audio/transcriptions", "/v1/audio/speech"}, r.URL.Path):
+				status, body = 400, nameless
+			case r.Method == "POST":
+			case r.URL.Path == "/v1/models":
+				status, body = 200, `{"object":"list","data":[`+list+`]}`
+			case r.URL.Path == "/props" && !q.Has("model"):
+				status, body = 200, router
+			case r.URL.Path == "/props" && q.Get("autoload") != "false":
+				t.Errorf("%s: %s would load the model", name, r.URL)
+			case r.URL.Path == "/props" && q.Get("model") == "Qwen3-0.6B-Q4_K_M":
+				status, body = 200, props
+			case r.URL.Path == "/props":
+				status, body = 400, cold
+			}
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}))
+		d, err := client("").Detect(t.Context(), srv.URL, "")
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Kind != "llamacpp" || len(d.Formats) != 3 || !slices.Equal(d.Services, []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Speaking}) {
+			t.Errorf("%s: %s offers %v and %v", name, d.Kind, d.Formats, d.Services)
+		}
+		got := map[string]Found{}
+		for _, f := range d.Models {
+			got[f.ID] = f
+		}
+		for id, typ := range map[string]caps.Type{"Qwen3-0.6B-Q8_0": caps.Language, "bge-small-f16": caps.Embedding, "jina-rerank-q8": caps.Rerank} {
+			f, listed := got[id]
+			if name == "just one" && typ != caps.Language {
+				continue
+			}
+			if n, _ := f.Reported.Int("context_window"); !listed || f.Type != typ || n != 2048 || !f.Cold || !reflect.DeepEqual(f.Reported["input_modalities"].V, []string{"text", "image"}) {
+				t.Errorf("%s: %+v", name, f)
+			}
+			if _, known := f.Reported["tools"]; known {
+				t.Errorf("%s: nobody said anything about tools in %+v", name, f)
+			}
+		}
+		if f := got["Qwen3-0.6B-Q4_K_M"]; name == "several" && (f.Cold || f.Type != caps.Language || f.Slots != 2 || f.Reported["tools"].V != true || !reflect.DeepEqual(f.Reported["reasoning_efforts"].V, []string{"low", "high"}) || !slices.Contains(f.Rejects, "reasoning_effort.max")) {
+			t.Errorf("%+v", f)
+		}
 	}
 }
 

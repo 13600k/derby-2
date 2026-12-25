@@ -96,6 +96,7 @@ func (c *Client) ollama(ctx context.Context, e *store.Endpoint, secret string, o
 		})
 	}
 	wg.Wait()
+	defer unsure(out)
 
 	unknown := func(f Found) bool { _, ok := f.Reported["context_window"]; return !ok }
 	if !slices.ContainsFunc(out, unknown) {
@@ -118,6 +119,15 @@ func (c *Client) ollama(ctx context.Context, e *store.Endpoint, secret string, o
 				out[i].Reported.Put("context_window", m.Context, caps.Reported)
 			}
 		}
+	}
+}
+
+// unsure marks the models without a window. Their server tells it once they are
+// loaded, or it didn't answer now.
+func unsure(out []Found) {
+	for i := range out {
+		_, known := out[i].Reported["context_window"]
+		out[i].Cold = !known
 	}
 }
 
@@ -181,6 +191,7 @@ func (c *Client) lmstudio(ctx context.Context, e *store.Endpoint, secret string,
 	for i := range out {
 		delete(out[i].Reported, "context_window")
 	}
+	defer unsure(out)
 	var list struct {
 		Models []struct {
 			Type  string `json:"type"`

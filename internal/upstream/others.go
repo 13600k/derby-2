@@ -118,6 +118,7 @@ func (c *Client) Offers(ctx context.Context, e *store.Endpoint, secret string) (
 	switch {
 	case e.Kind == "whispercpp" && has(caps.Transcriptions):
 		offers = slices.Clone(KindOf(e.Kind).Services) // it translates at the same path
+	case e.Kind == "llamacpp" && c.several(ctx, e, secret): // no path says which of its models it is for
 	case e.Kind == "llamacpp" && has(caps.Reranking): // its one model does nothing else, though other paths answer
 		speaks, offers = nil, []caps.Service{caps.Reranking}
 	case e.Kind == "sdcpp":
@@ -127,6 +128,14 @@ func (c *Client) Offers(ctx context.Context, e *store.Endpoint, secret string) (
 		speaks = nil
 	}
 	return speaks, offers
+}
+
+// several reports whether a llama.cpp server starts another one for each model.
+func (c *Client) several(ctx context.Context, e *store.Endpoint, secret string) bool {
+	var props struct {
+		Role string `json:"role"`
+	}
+	return c.ask(ctx, e, secret, "GET", rootOf(e)+"/props", nil, &props) == nil && props.Role == "router"
 }
 
 // talks opens a realtime session for a moment. Only its first event tells
