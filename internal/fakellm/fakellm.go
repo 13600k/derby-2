@@ -51,9 +51,13 @@ type Options struct {
 	Key    string        // when set, requests need it
 	Delay  time.Duration // pause between pieces of a reply
 	Window int           // tokens that fit, 0 for any number
-	Llama  *Llama        // when set, it also acts like a llama.cpp server with slots
-	Others Others        // for the APIs beside those for language models
-	Voice  Voice         // for realtime sessions
+	// Cuts makes it act like Ollama: a conversation that doesn't fit loses its
+	// oldest messages in the Chat and Messages APIs, without a word. Only the
+	// Responses API refuses it.
+	Cuts   bool
+	Llama  *Llama // when set, it also acts like a llama.cpp server with slots
+	Others Others // for the APIs beside those for language models
+	Voice  Voice  // for realtime sessions
 }
 
 // Seen is one request the server received.
@@ -62,6 +66,7 @@ type Seen struct {
 	Model  string
 	Header http.Header
 	Body   []byte
+	Cut    bool          // it dropped messages without a word
 	Gone   chan struct{} // closed when the caller hangs up or the reply ends
 }
 
@@ -240,7 +245,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rec := &Seen{Path: path, Model: model, Header: r.Header.Clone(), Body: body, Gone: make(chan struct{})}
+	tokens := len(body) / 4
+	long := s.Window > 0 && tokens > s.Window
+	rec := &Seen{Path: path, Model: model, Header: r.Header.Clone(), Body: body, Cut: long && s.Cuts && format != responses, Gone: make(chan struct{})}
 	defer close(rec.Gone)
 	s.mu.Lock()
 	s.seen = append(s.seen, rec)
@@ -250,20 +257,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	mode := s.mode(model)
-	if s.Window > 0 && len(body)/4 > s.Window {
+	switch {
+	case rec.Cut:
+		tokens = s.Window
+	case long && s.Cuts:
+		reply(w, 400, obj{"error": obj{"message": fmt.Sprintf("request (%d tokens) exceeds the available context size (%d tokens), try increasing it", tokens, s.Window), "type": "invalid_request_error", "param": nil, "code": nil}})
+		return
+	case long:
 		mode = TooLong
 	}
 	if s.fail(w, format, mode, retry, in, string(body)) {
 		return
 	}
 	if s.Llama != nil { // a request that was turned away never reaches a slot
-		cached = s.Llama.sit(in, len(body)/4+7)
+		cached = s.Llama.sit(in, tokens+7)
 	}
 	if stream, _ := in["stream"].(bool); !stream && format != gemini {
 		reply(w, 400, obj{"error": obj{"type": "invalid_request_error", "message": "the fake server only streams"}})
 		return
 	}
-	s.stream(w, r, format, mode, in, cached, len(body)/4, release)
+	s.stream(w, r, format, mode, in, cached, tokens, release)
 }
 
 // prefixOf stands for a prompt cache entry: the instructions and first turn.

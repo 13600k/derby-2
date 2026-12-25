@@ -431,6 +431,9 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 		if c.short != nil {
 			w.info.Shortened, size = c.short.Turns, dialect.Size(c.short.Apply(j.Request))
 		}
+		if long := e.overflows(j, c, size); long != nil {
+			return long, false
+		}
 		seat, left := e.sit(ctx, j, c, w)
 		if left {
 			return nil, true
@@ -485,6 +488,9 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 				used, size = x.usage, 0
 			} else {
 				w.res.First = start.Sub(began) + x.first
+			}
+			if c.silent { // it may have counted only what it kept
+				size = 0
 			}
 			w.res.Cost += cost(c.caps, used)
 			w.res.Estimated = c.heir

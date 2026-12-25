@@ -34,6 +34,8 @@ type candidate struct {
 	cuts  int  // how often that happened
 	short *handoff.Short
 	heir  bool // it finishes another member's reply
+
+	silent bool // it would cut a conversation that is too long without a word
 }
 
 func (c *candidate) name() string { return c.e.Name }
@@ -66,6 +68,7 @@ func candidates(j *Job) (out []*candidate, lacking map[string]string) {
 		default:
 			c.format = e.Formats[0]
 		}
+		c.avoidCuts(j)
 		if e.Auth == store.AgentLogin {
 			if j.Login == "" || c.format != j.Format {
 				lacking[e.Name] = claudeOnly
@@ -84,6 +87,40 @@ func candidates(j *Job) (out []*candidate, lacking map[string]string) {
 		out = append(out, c)
 	}
 	return out, lacking
+}
+
+// leastWindow is what Ollama gives a model on a small graphics card.
+const leastWindow = 4096
+
+// avoidCuts picks an API that refuses a conversation that is too long, if the
+// member would otherwise cut it without a word. A token is at least one byte, so
+// a request with fewer bytes than the window has tokens always fits.
+func (c *candidate) avoidCuts(j *Job) {
+	window, known := c.caps.Int("context_window")
+	if !known {
+		window = leastWindow
+	}
+	if !slices.Contains(c.kind.Cuts, c.format) || j.chars <= window {
+		return
+	}
+	// The Responses API has no stop sequences.
+	if c.m.Format == "" && slices.Contains(c.e.Formats, dialect.Responses) && !slices.Contains(c.kind.Cuts, dialect.Responses) && len(j.Request.Stop)+len(j.Request.Needs) == 0 {
+		c.format = dialect.Responses
+		return
+	}
+	c.silent = true
+}
+
+// overflows returns the error that a member should have given, if it would cut
+// the conversation without a word.
+func (e *Engine) overflows(j *Job, c *candidate, chars int) *dialect.APIError {
+	window, known := c.caps.Int("context_window")
+	tokens := int(float64(chars) / e.State.charsPerToken(3.5, c))
+	if !c.silent || !known || tokens <= window {
+		return nil
+	}
+	return &dialect.APIError{Class: dialect.TooLong, Status: 400, Type: "invalid_request_error", Code: "context_length_exceeded",
+		Message: fmt.Sprintf("This conversation has about %d tokens, and %s has room for %d tokens. It would drop the oldest messages without saying so, so the router did not send the request.", tokens, c.name(), window)}
 }
 
 // missing names something the request depends on that the member is known to

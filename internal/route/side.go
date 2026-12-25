@@ -14,6 +14,7 @@ import (
 // Count returns the size of a prompt in tokens. It asks a member that offers
 // counting, and otherwise estimates from what the members reported before.
 func (e *Engine) Count(ctx context.Context, j *Job) int {
+	j.chars = dialect.Size(j.Request)
 	all, _ := candidates(j)
 	for _, c := range all {
 		if c.e.Kind != "anthropic" && c.login == "" || c.format != dialect.Messages || e.State.free(c) != nil {
@@ -44,7 +45,7 @@ func (e *Engine) Count(ctx context.Context, j *Job) int {
 		break
 	}
 	per := e.State.charsPerToken(3.5, all...) // on the safe side, so agents compact early rather than late
-	return int(float64(dialect.Size(j.Request))/per) + 1
+	return int(float64(j.chars)/per) + 1
 }
 
 // charsPerToken is the lowest ratio seen at these members, and at most usual.

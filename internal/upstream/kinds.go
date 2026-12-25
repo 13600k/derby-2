@@ -24,6 +24,9 @@ type Kind struct {
 	Directory string           `json:"-"` // its name on models.dev
 	// Own marks server programs people run themselves.
 	Own bool `json:"own"`
+	// Cuts lists the APIs in which a conversation that is too long loses its
+	// oldest messages without a word, or may do so.
+	Cuts []dialect.Format `json:"-"`
 	// Loads marks programs that load a model when it is asked for, and unload it
 	// again later.
 	Loads bool `json:"-"`
@@ -72,8 +75,8 @@ var Kinds = []Kind{
 	{ID: "vllm", Name: "vLLM", Formats: []dialect.Format{chat, responses, messages}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits, caps.Realtime, caps.Videos}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
 	{ID: "sglang", Name: "SGLang", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
 	{ID: "llamacpp", Name: "llama.cpp", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Speaking, caps.Realtime}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: llamaRejects},
-	{ID: "ollama", Name: "Ollama", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Loads: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "lmstudio", Name: "LM Studio", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Loads: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "ollama", Name: "Ollama", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Loads: true, Cuts: []dialect.Format{chat, messages}, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "lmstudio", Name: "LM Studio", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Loads: true, Cuts: []dialect.Format{chat, messages, responses}, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
 	{ID: "whispercpp", Name: "whisper.cpp", Services: []caps.Service{caps.Transcriptions, caps.Translations}, Auth: "none", Own: true, FetchMedia: true},
 	{ID: "sdcpp", Name: "stable-diffusion.cpp", Services: []caps.Service{caps.Images, caps.ImageEdits, caps.Videos}, Auth: "none", Own: true, FetchMedia: true},
 	{ID: "custom", Name: "Other, OpenAI-compatible", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits, caps.Realtime, caps.Videos, caps.VideoEdits, caps.VideoExtensions}, Auth: "bearer", FetchMedia: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
