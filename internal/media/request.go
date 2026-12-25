@@ -46,6 +46,10 @@ type Request struct {
 	top       int
 	echo      bool // return the documents too
 
+	Seconds int    // of video
+	Size    string // of the picture, as 1280x720
+	Source  string // the router's ID of the video to edit or continue
+
 	Count  int // pictures
 	input  string
 	fields map[string]jsontext.Value // a JSON request
@@ -81,7 +85,7 @@ func Read(s caps.Service, contentType string, body []byte) (*Request, *dialect.A
 	r := &Request{Service: s, body: body}
 	kind, params, _ := mime.ParseMediaType(contentType)
 	switch {
-	case s == caps.Transcriptions || s == caps.Translations || s == caps.ImageEdits && kind == "multipart/form-data":
+	case s == caps.Transcriptions || s == caps.Translations || (s == caps.ImageEdits || s == caps.Videos || s == caps.VideoEdits || s == caps.VideoExtensions) && kind == "multipart/form-data":
 		if kind != "multipart/form-data" || params["boundary"] == "" {
 			return nil, bad("Send this request as multipart/form-data, with the audio in the field \"file\".")
 		}
@@ -98,6 +102,7 @@ func Read(s caps.Service, contentType string, body []byte) (*Request, *dialect.A
 	read := map[caps.Service]func(*Request) *dialect.APIError{
 		caps.Embeddings: (*Request).readTexts, caps.Reranking: (*Request).readDocuments, caps.Transcriptions: (*Request).readAudio, caps.Translations: (*Request).readAudio,
 		caps.Speaking: (*Request).readSpeech, caps.Images: (*Request).readPicture, caps.ImageEdits: (*Request).readPicture,
+		caps.Videos: (*Request).readVideo, caps.VideoEdits: (*Request).readVideo, caps.VideoExtensions: (*Request).readVideo,
 	}[s]
 	if read == nil {
 		return nil, bad("There is no such API.")
@@ -332,17 +337,22 @@ func (r *Request) picture(name string, v jsontext.Value) *dialect.APIError {
 	if v.Kind() == '"' {
 		_ = json.Unmarshal(v, &at, lenient)
 	}
+	return r.file(name, "image", at)
+}
+
+// file adds a file that was sent as a data URL or a link.
+func (r *Request) file(name, what, at string) *dialect.APIError {
 	if head, data, ok := strings.Cut(at, ","); ok && strings.HasPrefix(head, "data:") {
 		kind, encoded := strings.CutSuffix(head[5:], ";base64")
 		raw, err := base64.StdEncoding.DecodeString(data)
 		if !encoded || err != nil || len(raw) == 0 {
-			return bad("An image in this request is not valid base64.")
+			return bad("The %s in this request is not valid base64.", what)
 		}
-		r.parts = append(r.parts, part{name: name, file: "image", kind: kind, data: raw})
+		r.parts = append(r.parts, part{name: name, file: what, kind: kind, data: raw})
 		return nil
 	}
 	if !strings.HasPrefix(at, "https://") && !strings.HasPrefix(at, "http://") {
-		return bad("An image has to be a data URL or a link.")
+		return bad("The %s has to be a data URL or a link.", what)
 	}
 	r.parts = append(r.parts, part{name: name, link: at})
 	return nil
@@ -432,6 +442,21 @@ func (r *Request) Missing(s caps.Set) string {
 		if over("max_images", r.Count) {
 			return fmt.Sprintf("%d pictures at once", r.Count)
 		}
+	case caps.Videos, caps.VideoEdits, caps.VideoExtensions:
+		switch {
+		case r.Service == caps.VideoEdits && s.Lacks("video_edits", ""):
+			return "editing videos"
+		case r.Service == caps.VideoExtensions && s.Lacks("video_extensions", ""):
+			return "continuing videos"
+		case r.pick("input_reference") != nil && s.Lacks("video_from_image", ""):
+			return "starting a video from a picture"
+		case r.Service == caps.Videos && r.Size != "" && s.Lacks("video_sizes", r.Size):
+			return "videos of " + r.Size
+		case over("max_seconds", r.Seconds):
+			return fmt.Sprintf("videos of %d seconds", r.Seconds)
+		case r.sound() == "true" && s.Lacks("sound", ""):
+			return "videos with sound"
+		}
 	}
 	return ""
 }
@@ -449,6 +474,8 @@ func (r *Request) Choice(lacks func(key, item string) bool) (key, item string) {
 		}
 	case caps.Images, caps.ImageEdits:
 		all = [][2]string{{"image_formats", r.Format}}
+	case caps.Videos:
+		all = [][2]string{{"video_sizes", r.Size}}
 	}
 	for _, c := range all {
 		if c[1] != "" && lacks(c[0], c[1]) {

@@ -74,10 +74,12 @@ llama.cpp build 13642 with LFM3-Audio 2B (Q4_0), in a temporary container.
 - [x] Tests: failure before and after output, after a tool call, while idle, at the session limit, by silence; key revoked, limits, shutdown; one log record per response; review focus 1, 2 and 5.
 - [x] Implement, commit.
 
-### Task 4: Video APIs (`internal/video`)
+### Task 4: Video APIs (`internal/media/video.go`)
 
-- [ ] Tests per kind: request, status, content, cancel, with what the providers' pages show. Requests that a kind can't take name what is missing.
-- [ ] Implement, fuzz the readers, commit.
+In `internal/media`, not in a package of its own, because it needs the same form parser, picture reader and link rules.
+
+- [x] Tests per kind: request, status, content, cancel, with what the providers' pages show. Requests that a kind can't take name what is missing.
+- [x] Implement, fuzz the readers, commit.
 
 ### Task 5: Video jobs (`internal/route/videos.go`, `internal/api/videos.go`, `internal/store`)
 

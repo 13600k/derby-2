@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json/jsontext"
@@ -24,12 +25,14 @@ type Target struct {
 	NoLinks bool
 	Texts   []jsontext.Value // to embed, instead of those of the request
 	Audio   string           // the format to ask for when the agent named none
+	Source  string           // the member's own ID of the video to edit or continue, if it made it
 }
 
 // Plan is a request as one member wants it, and what its reply has to look
 // like.
 type Plan struct {
 	Path   string // below the endpoint's address
+	Root   bool   // below that of the server, without its /v1
 	Type   string // of the body
 	Parts  [][]byte
 	Bearer bool // the key goes into Authorization, whatever the endpoint's usual way is
@@ -51,6 +54,7 @@ var known = map[string]map[caps.Service][]string{
 	"mistral":    {caps.Transcriptions: {"stream"}},
 	"openrouter": {caps.Transcriptions: {"stream"}},
 	"whispercpp": {caps.Transcriptions: {"stream"}},
+	"vllm":       {caps.Videos: {"frame_interpolation_model_path"}}, // from which it would load code
 	"sdcpp":      {caps.Images: {"stream", "partial_images", "response_format"}, caps.ImageEdits: {"stream", "partial_images", "response_format"}},
 }
 
@@ -66,6 +70,8 @@ func Optional(s caps.Service) []string {
 		return []string{"speed", "instructions", "response_format"}
 	case caps.Images, caps.ImageEdits:
 		return []string{"stream", "partial_images", "response_format", "quality", "background", "output_compression", "moderation", "style", "user", "input_fidelity"}
+	case caps.Videos, caps.VideoEdits, caps.VideoExtensions:
+		return []string{"seed", "user", "negative_prompt", "quality", "num_inference_steps", "guidance_scale"}
 	}
 	return nil
 }
@@ -102,6 +108,8 @@ func (r *Request) Write(t Target) (p *Plan, lacks string) {
 		return p, p.transcribe()
 	case caps.Speaking:
 		return p, p.speak()
+	case caps.Videos, caps.VideoEdits, caps.VideoExtensions:
+		return p, p.film()
 	default:
 		return p, p.draw()
 	}
@@ -147,7 +155,7 @@ func (p *Plan) only(path string, set map[string]any, done ...string) {
 }
 
 // texts are fields where a link is just something to read.
-var texts = map[string]bool{"model": true, "input": true, "prompt": true, "instructions": true, "user": true, "voice": true}
+var texts = map[string]bool{"model": true, "input": true, "prompt": true, "instructions": true, "user": true, "voice": true, "negative_prompt": true}
 
 func linked(v jsontext.Value) bool {
 	switch v.Kind() {
@@ -371,7 +379,10 @@ func (p *Plan) form(path string, set map[string]any, drop ...string) {
 		head := "--" + boundary + "\r\nContent-Disposition: form-data; name=" + quote(name)
 		if x.isFile() {
 			kind := x.kind
-			if strings.HasPrefix(name, "image") || name == "mask" || name == "markup" {
+			if name == "video" {
+				kind = x.mime()
+			}
+			if strings.HasPrefix(name, "image") || name == "input_reference" || name == "mask" || name == "markup" {
 				kind = pictureType(x)
 			}
 			if kind == "" {
@@ -388,7 +399,7 @@ func (p *Plan) form(path string, set map[string]any, drop ...string) {
 		_, ours := set[x.name]
 		switch {
 		case ours || slices.Contains(drop, x.name) || len(x.data) == 0 && !x.isFile():
-		case !x.isFile() && (p.to.refuses(s, x.name) || p.to.NoLinks && !texts[x.name] && hasLink.Match(x.data)):
+		case !x.isFile() && (p.to.refuses(s, x.name) || p.to.NoLinks && !texts[x.name] && leads(x.data)):
 			if !quiet[x.name] && !slices.Contains(p.Dropped, x.name) {
 				p.Dropped = append(p.Dropped, x.name)
 			}
@@ -399,6 +410,12 @@ func (p *Plan) form(path string, set map[string]any, drop ...string) {
 	slices.Sort(p.Dropped)
 	p.Path, p.Type = path, "multipart/form-data; boundary="+boundary
 	p.Parts = append(p.Parts, []byte("--"+boundary+"--\r\n"))
+}
+
+// leads reports whether the text of a form field is, or holds, a link.
+func leads(b []byte) bool {
+	v := jsontext.Value(bytes.TrimSpace(b))
+	return hasLink.Match(b) || len(v) > 0 && (v[0] == '{' || v[0] == '[') && v.IsValid(lenient) && linked(v)
 }
 
 var clean = strings.NewReplacer("\r", "", "\n", "")
