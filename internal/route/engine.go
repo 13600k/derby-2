@@ -39,6 +39,11 @@ type Engine struct {
 	KeepAlive time.Duration
 	// Queue is the longest a request waits for room on a full server.
 	Queue time.Duration
+	// Opening is the longest that a realtime session may take to begin. Agents
+	// give up on the connection after some ten seconds.
+	Opening time.Duration
+	// Silence is how long an agent may say nothing in a realtime session.
+	Silence time.Duration
 	// Settle stores the reference of an embedding model that has none, and
 	// returns the one that counts from now on.
 	Settle func(modelID string, ref *store.Reference) (*store.Reference, error)
@@ -49,7 +54,7 @@ type Engine struct {
 }
 
 func NewEngine(c *upstream.Client, f *upstream.Fetcher, s *dialect.Sealer) *Engine {
-	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), Summaries: handoff.NewSummaries(), KeepAlive: 15 * time.Second, Queue: 10 * time.Minute, refused: newTokens(), sigs: map[string]string{},
+	return &Engine{State: NewState(), Client: c, Fetcher: f, Sealer: s, Cache: handoff.NewCache(c), Summaries: handoff.NewSummaries(), KeepAlive: 15 * time.Second, Queue: 10 * time.Minute, Opening: 8 * time.Second, Silence: 30 * time.Minute, refused: newTokens(), sigs: map[string]string{},
 		Settle: func(_ string, ref *store.Reference) (*store.Reference, error) { return ref, nil }}
 }
 

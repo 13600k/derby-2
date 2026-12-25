@@ -102,10 +102,15 @@ func (f *Finding) String() string {
 	return fmt.Sprintf("the tool %q was called %d times with the same arguments and the same result", f.Tool, f.Count)
 }
 
+// Note is a hint for the model.
+func (f *Finding) Note() string {
+	return "Note from the router: " + f.String() + ". Repeating it will not help. Try a different approach, or say what is blocking you."
+}
+
 // Note adds a hint for the model at the very end of a request, so everything
 // before it stays cached.
 func Note(f dialect.Format, body []byte, find *Finding) ([]byte, error) {
-	text := "Note from the router: " + find.String() + ". Repeating it will not help. Try a different approach, or say what is blocking you."
+	text := find.Note()
 	key := "messages"
 	if f == dialect.Responses {
 		key = "input"

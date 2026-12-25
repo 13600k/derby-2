@@ -261,11 +261,14 @@ func serve() error {
 	slog.Info("stopping; waiting for replies that are still running", "at_most", drain)
 	wait, cancel := context.WithTimeout(context.Background(), drain)
 	defer cancel()
-	if err := sa.Shutdown(wait); err != nil {
+	left := make(chan bool, 1)
+	go func() { left <- agents.Leave(wait) }() // conversations, which Shutdown doesn't know of
+	if err := sa.Shutdown(wait); !<-left || err != nil {
 		agents.StopAll()
 		last, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = sa.Shutdown(last)
+		agents.Leave(last)
 	}
 	_ = sb.Close()
 	halt()

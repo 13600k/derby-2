@@ -61,7 +61,7 @@ func fatal(e obj) *dialect.APIError {
 	}
 	switch {
 	case has("session_expired") || strings.Contains(msg, "maximum duration"):
-		return fail(Expired, 408)
+		return fail(dialect.Expired, 408)
 	case has("quota", "credit", "billing"):
 		return fail(dialect.Quota, 402)
 	case has("rate_limit"):
@@ -124,12 +124,12 @@ func (t *Talk) FromMember(raw []byte) (s Step) {
 		if !ok {
 			break
 		}
-		busy := len(t.replies) > 0 || t.owed || slices.ContainsFunc(t.waiting, func(w *sent) bool { return w.kind == "response.create" })
+		busy := len(t.replies) > 0 || !t.owed.IsZero() || slices.ContainsFunc(t.waiting, func(w *sent) bool { return w.kind == "response.create" })
 		w, fail := t.cause(e), fatal(e)
 		if w != nil && !w.named {
 			e["event_id"] = nil
 		}
-		if fail != nil && (busy || fail.Class == Expired) {
+		if fail != nil && (busy || fail.Class == dialect.Expired) {
 			if s.Fail = fail; w != nil {
 				w.failed = true
 				t.waiting = append([]*sent{w}, t.waiting...)
@@ -159,7 +159,9 @@ func (t *Talk) FromMember(raw []byte) (s Step) {
 			sound = w.sound
 		} else {
 			sound = t.turn()
-			_, t.owed = t.turns()
+			if _, answers := t.turns(); answers {
+				t.owed = t.now()
+			}
 		}
 		id := str(ev["item_id"])
 		x := t.find(id)
@@ -211,7 +213,7 @@ func (t *Talk) FromMember(raw []byte) (s Step) {
 			r.Began = r.ask.at
 			r.apart = at(r.ask.event, "response")["conversation"] == "none"
 		}
-		t.replies, t.owed, s.Began = append(t.replies, r), false, true
+		t.replies, t.owed, s.Auto = append(t.replies, r), time.Time{}, r.ask == nil
 	case "response.output_item.added", "response.output_item.done":
 		if r != nil {
 			t.output(r, it, kind == "response.output_item.done")
@@ -357,7 +359,7 @@ func (t *Talk) finish(r *Reply, ev obj, raw []byte) (s Step) {
 	r.Status, r.Took = str(in["status"]), t.now().Sub(r.Began)
 	u := at(in, "usage")
 	from, to := at(u, "input_token_details"), at(u, "output_token_details")
-	r.Usage = Usage{Text: number(from, "text_tokens"), Audio: number(from, "audio_tokens"), Image: number(from, "image_tokens"), Cached: number(from, "cached_tokens"), OutText: number(to, "text_tokens"), OutAudio: number(to, "audio_tokens")}
+	r.Usage = Usage{Text: number(from, "text_tokens"), Audio: number(from, "audio_tokens"), Image: number(from, "image_tokens"), Cached: number(from, "cached_tokens"), CachedAudio: number(at(from, "cached_tokens_details"), "audio_tokens"), OutText: number(to, "text_tokens"), OutAudio: number(to, "audio_tokens")}
 	if len(from) == 0 {
 		r.Usage.Text = number(u, "input_tokens")
 	}
@@ -373,8 +375,9 @@ func (t *Talk) finish(r *Reply, ev obj, raw []byte) (s Step) {
 	}
 	r.held = append(r.held, t.forAgent(ev, raw))
 	if e := at(in, "status_details", "error"); r.Status == "failed" {
+		r.Fail = &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: str(e["type"]), Code: str(e["code"]), Message: str(e["message"])}
 		if s.Fail = fatal(e); s.Fail != nil {
-			r.failed = true
+			r.Fail, r.failed = s.Fail, true
 			s.Agent = r.held
 			if r.Shown {
 				r.held = nil
@@ -398,7 +401,7 @@ func (t *Talk) Stay() (done []*Reply) {
 		return r.failed
 	})
 	t.waiting = slices.DeleteFunc(t.waiting, func(s *sent) bool { return s.failed })
-	t.owed = false
+	t.owed = time.Time{}
 	return done
 }
 

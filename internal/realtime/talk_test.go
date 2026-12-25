@@ -769,7 +769,7 @@ func TestFailuresOfTheMember(t *testing.T) {
 		"rate limit":      {failed("rate_limit_exceeded"), dialect.RateLimit},
 		"the request":     {failed("invalid_request_error"), ""},
 		"an error":        {[]string{`{"type":"error","error":{"type":"server_error","message":"oops"}}`}, dialect.Server},
-		"session expired": {[]string{`{"type":"error","error":{"type":"invalid_request_error","code":"session_expired","message":"Your session hit the maximum duration of 60 minutes."}}`}, Expired},
+		"session expired": {[]string{`{"type":"error","error":{"type":"invalid_request_error","code":"session_expired","message":"Your session hit the maximum duration of 60 minutes."}}`}, dialect.Expired},
 		"a wrong event":   {[]string{`{"type":"error","error":{"type":"invalid_request_error","message":"unknown event type"}}`}, ""},
 	} {
 		c := begin(t, false)

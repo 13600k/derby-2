@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/13600k/derby-2/internal/dialect"
@@ -98,10 +99,11 @@ func (t *Talk) Lost() (agent [][]byte) {
 		agent = append(agent, done.Agent...)
 		return true
 	})
-	if t.owed && !slices.ContainsFunc(t.waiting, func(s *sent) bool { return s.kind == "response.create" }) {
+	// Some servers say that they answer by themselves, but don't.
+	if !t.owed.IsZero() && t.now().Sub(t.owed) < 30*time.Second && !slices.ContainsFunc(t.waiting, func(s *sent) bool { return s.kind == "response.create" }) {
 		t.waiting = append(t.waiting, plain())
 	}
-	t.basic, t.line, t.speech, t.owed = basics(t.line.session), nil, nil, false
+	t.basic, t.line, t.speech, t.owed = basics(t.line.session), nil, nil, time.Time{}
 	return agent
 }
 
@@ -552,7 +554,8 @@ func (t *Talk) replay(j *joining, recordings []recording) *dialect.APIError {
 // repeat sends the events that the lost member never answered, and what has
 // been recorded since the last turn.
 func (t *Talk) repeat(j *joining, waiting []*sent, sound []byte) (agent [][]byte, fail *dialect.APIError) {
-	t.waiting, t.sound, t.begins, t.speech = nil, nil, j.played, nil
+	t.waiting, t.sound, t.begins, t.speech, t.again = nil, nil, j.played, nil, true
+	defer func() { t.again = false }()
 	rest := slices.DeleteFunc(slices.Clone(waiting), func(s *sent) bool { return s.kind == "session.update" })
 	last := -1
 	for i, s := range rest {

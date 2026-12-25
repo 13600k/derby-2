@@ -40,6 +40,10 @@ type Server struct {
 
 	mu   sync.Mutex
 	open map[string]map[*call]bool // running requests by key
+
+	talks sync.WaitGroup // realtime conversations
+	quit  chan struct{}
+	left  bool
 }
 
 // call is a request that is being served.
@@ -57,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	for _, v := range caps.Relayed {
 		mux.HandleFunc("POST "+v.Path(), s.other(v))
 	}
+	mux.HandleFunc("GET "+caps.Realtime.Path(), s.realtime)
 	mux.HandleFunc("POST /v2/rerank", s.other(caps.Reranking)) // where Cohere's SDK looks for it
 	mux.HandleFunc("GET /v1/models", s.models)
 	mux.HandleFunc("GET /v1/models/{id...}", s.oneModel)
@@ -167,6 +172,9 @@ func (s *Server) key(r *http.Request) (*store.APIKey, *dialect.APIError) {
 	}
 	if plain == "" {
 		plain = r.Header.Get("x-api-key")
+	}
+	if plain == "" {
+		plain = fromProtocol(r)
 	}
 	denied := func(msg string) *dialect.APIError {
 		return &dialect.APIError{Class: dialect.Denied, Status: 401, Type: "authentication_error", Code: "invalid_api_key", Message: msg}
@@ -289,7 +297,7 @@ func (s *Server) Enforce(cfg *store.Config) {
 // StopAll ends every open request, when a shutdown has waited long enough.
 func (s *Server) StopAll() {
 	for id := range s.Running() {
-		s.end(id, &dialect.APIError{Class: dialect.Overloaded, Status: 503, Type: "overloaded_error", Message: "The router is restarting. Send the request again."})
+		s.end(id, restarting())
 	}
 }
 

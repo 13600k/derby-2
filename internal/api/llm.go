@@ -141,9 +141,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, f dialect.Format,
 		rec.Detail.Loop, rec.Flags = found, append(rec.Flags, "loop")
 		switch k.Loop {
 		case store.LoopStop:
-			no := false
-			return &dialect.APIError{Class: dialect.Loop, Status: 400, Type: "invalid_request_error", Code: "loop_detected", ShouldRetry: &no,
-				Message: "Stopped by the router: " + found.String() + ". This API key ends sessions that go in circles."}
+			return stopped(found)
 		case store.LoopNote:
 			if noted, err := guard.Note(f, raw, found); err == nil {
 				if again, err := codec.DecodeRequest(noted); err == nil {

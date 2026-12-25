@@ -52,6 +52,7 @@ type Options struct {
 	Window int           // tokens that fit, 0 for any number
 	Llama  *Llama        // when set, it also acts like a llama.cpp server with slots
 	Others Others        // for the APIs beside those for language models
+	Voice  Voice         // for realtime sessions
 }
 
 // Seen is one request the server received.
@@ -73,6 +74,10 @@ type Server struct {
 	release  chan struct{}
 	count    int    // requests until later becomes the mode
 	later    string // empty when nothing will change
+	lives    []*live
+	heard    []Heard
+	sessions int
+	talking  int
 }
 
 func New(o Options) *Server {
@@ -187,6 +192,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(w, 401, obj{"error": obj{"type": "authentication_error", "code": "invalid_api_key", "message": "Incorrect API key provided: " + got}})
 			return
 		}
+	}
+	if strings.HasSuffix(path, "/realtime") && r.Header.Get("Upgrade") != "" && (s.Others.Offers == nil && s.Llama == nil || slices.Contains(s.Others.Offers, "realtime")) {
+		s.realtime(w, r)
+		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
 	if err != nil {

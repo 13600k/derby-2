@@ -70,9 +70,9 @@ llama.cpp build 13642 with LFM3-Audio 2B (Q4_0), in a temporary container.
 
 ### Task 3: Moving it (`internal/route/talk.go`, `internal/api/realtime.go`)
 
-- [ ] `fakellm` holds realtime sessions and fails on demand.
-- [ ] Tests: failure before and after output, after a tool call, while idle, at the session limit, by silence; key revoked, limits, shutdown; one log record per response; review focus 1, 2 and 5.
-- [ ] Implement, commit.
+- [x] `fakellm` holds realtime sessions and fails on demand.
+- [x] Tests: failure before and after output, after a tool call, while idle, at the session limit, by silence; key revoked, limits, shutdown; one log record per response; review focus 1, 2 and 5.
+- [x] Implement, commit.
 
 ### Task 4: Video APIs (`internal/video`)
 

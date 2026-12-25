@@ -31,7 +31,8 @@ const (
 	Denied       Class = "denied"  // the agent's own key was refused
 	Limited      Class = "limited" // a limit set on the agent's key
 	Loop         Class = "loop"
-	Different    Class = "vectors_differ" // its vectors are not those of the model
+	Different    Class = "vectors_differ"  // its vectors are not those of the model
+	Expired      Class = "session_expired" // a realtime session reached its time limit, which is nobody's fault
 )
 
 // APIError is a failure in a form every codec can express.

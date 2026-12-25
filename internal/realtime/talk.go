@@ -33,18 +33,24 @@ const (
 // Talk is one conversation. It must not be used by several goroutines at once.
 type Talk struct {
 	Model string // the name agents know
+	// Allow is asked before each reply that the agent wants. An error refuses it.
+	Allow func() *dialect.APIError
+	// Review reads the conversation when the result of a tool call comes in. What
+	// it returns is added to that result.
+	Review func(*dialect.Request) string
 
 	now     func() time.Time
 	id      string // of the session, as the agent knows it
 	asked   obj    // the settings that the agent asked for and got
 	basic   obj    // others that it found set, once the member is gone
 	items   []*item
-	waiting []*sent  // events that the member has not answered yet
-	replies []*Reply // that are being made
-	ended   []*Reply // by the loss of their member
-	owed    bool     // the member would answer by itself
-	sound   []byte   // recorded since the last turn
-	begins  int      // where that is on the member's clock, in bytes
+	waiting []*sent   // events that the member has not answered yet
+	replies []*Reply  // that are being made
+	ended   []*Reply  // by the loss of their member
+	owed    time.Time // since when the member would answer by itself
+	again   bool      // it is being repeated for another member
+	sound   []byte    // recorded since the last turn
+	begins  int       // where that is on the member's clock, in bytes
 	speech  *speech
 	line    *line
 }
@@ -106,6 +112,7 @@ type Reply struct {
 	First  time.Duration // until there was something to hear or read
 	Took   time.Duration
 	Shown  bool // the agent has got some of it
+	Fail   *dialect.APIError
 
 	id     string
 	ask    *sent
@@ -121,7 +128,7 @@ type Reply struct {
 }
 
 // Usage is in tokens. Cached ones are also counted in Text and Audio.
-type Usage struct{ Text, Audio, Image, Cached, OutText, OutAudio int }
+type Usage struct{ Text, Audio, Image, Cached, CachedAudio, OutText, OutAudio int }
 
 // Step is what has to happen after an event.
 type Step struct {
@@ -130,15 +137,11 @@ type Step struct {
 	// should hear if nobody takes over.
 	Fail *dialect.APIError
 	Done *Reply
-	// Began is a reply that the member has just started.
-	Began bool
+	// Auto means that the member has begun a reply that nobody asked for.
+	Auto bool
 	// Lacks names a setting that the member ignored.
 	Lacks string
 }
-
-// Expired means that a session reached the provider's time limit, which is
-// nobody's fault.
-const Expired dialect.Class = "session_expired"
 
 func New(model string) *Talk {
 	return &Talk{Model: model, now: time.Now, asked: obj{}, basic: obj{}}
@@ -229,6 +232,9 @@ func Problem(e *dialect.APIError, about string) []byte {
 	return event("error", obj{"error": obj{"type": kind, "code": or(e.Code), "message": e.Message, "param": or(e.Param), "event_id": or(about)}})
 }
 
+// ID is the session's, as the agent knows it.
+func (t *Talk) ID() string { return t.id }
+
 func (s *Step) refuse(about, message string) Step {
 	s.Agent = append(s.Agent, Problem(&dialect.APIError{Type: "invalid_request_error", Message: message}, about))
 	return *s
@@ -318,9 +324,6 @@ func (t *Talk) Needs() (out []Need) {
 		if n := (Need{"live_audio_formats", name}); name != "" && !slices.Contains(out, n) {
 			out = append(out, n)
 		}
-	}
-	if v := str(at(t.asked, "audio", "output")["voice"]); v != "" {
-		out = append(out, Need{"voices", v})
 	}
 	if l, _ := s["tools"].([]any); len(l) > 0 {
 		out = append(out, Need{"tools", ""})
@@ -506,6 +509,14 @@ func (t *Talk) FromAgent(raw []byte) (s Step) {
 		if !ok {
 			break
 		}
+		if it["type"] == "function_call_output" && t.Review != nil && !t.again {
+			r := t.Request()
+			add(r, it)
+			if note := t.Review(r); note != "" {
+				it["output"] = str(it["output"]) + "\n\n" + note
+				raw = encode(ev)
+			}
+		}
 		w := t.expect(ev, raw)
 		own := merge(obj{}, ev)
 		if prev := str(ev["previous_item_id"]); prev == "root" {
@@ -535,6 +546,12 @@ func (t *Talk) FromAgent(raw []byte) (s Step) {
 			ev["item_id"] = t.member(id)
 		}
 	case "response.create":
+		if t.Allow != nil && !t.again {
+			if fail := t.Allow(); fail != nil {
+				s.Agent = append(s.Agent, Problem(fail, about))
+				return s
+			}
+		}
 		t.expect(ev, raw)
 		if in, _ := at(ev, "response")["input"].([]any); len(t.line.toMember) > 0 {
 			own := clone(ev).(obj)
@@ -651,25 +668,33 @@ func (t *Talk) result(out obj) string {
 // Request is the conversation in the form the loop guard reads.
 func (t *Talk) Request() *dialect.Request {
 	r := &dialect.Request{}
-	add := func(role dialect.Role, b dialect.Block) {
-		r.Turns = append(r.Turns, dialect.Turn{Role: role, Blocks: []dialect.Block{b}})
-	}
 	for _, it := range t.items {
-		b := it.body
-		switch str(b["type"]) {
-		case "function_call":
-			add(dialect.Assistant, dialect.Block{Kind: dialect.KindToolCall, Call: &dialect.ToolCall{ID: str(b["call_id"]), Name: str(b["name"]), Args: str(b["arguments"])}})
-		case "function_call_output":
-			add(dialect.User, dialect.Block{Kind: dialect.KindToolResult, Result: &dialect.ToolResult{ID: str(b["call_id"]), Blocks: []dialect.Block{{Kind: dialect.KindText, Text: str(b["output"])}}}})
-		case "message":
-			role := dialect.User
-			if b["role"] == "assistant" {
-				role = dialect.Assistant
-			}
-			add(role, dialect.Block{Kind: dialect.KindText, Text: it.text()})
+		add(r, it.body)
+	}
+	for _, s := range t.waiting {
+		if s.kind == "conversation.item.create" {
+			add(r, s.event)
 		}
 	}
 	return r
+}
+
+func add(r *dialect.Request, b obj) {
+	turn := func(role dialect.Role, b dialect.Block) {
+		r.Turns = append(r.Turns, dialect.Turn{Role: role, Blocks: []dialect.Block{b}})
+	}
+	switch str(b["type"]) {
+	case "function_call":
+		turn(dialect.Assistant, dialect.Block{Kind: dialect.KindToolCall, Call: &dialect.ToolCall{ID: str(b["call_id"]), Name: str(b["name"]), Args: str(b["arguments"])}})
+	case "function_call_output":
+		turn(dialect.User, dialect.Block{Kind: dialect.KindToolResult, Result: &dialect.ToolResult{ID: str(b["call_id"]), Blocks: []dialect.Block{{Kind: dialect.KindText, Text: str(b["output"])}}}})
+	case "message":
+		role := dialect.User
+		if b["role"] == "assistant" {
+			role = dialect.Assistant
+		}
+		turn(role, dialect.Block{Kind: dialect.KindText, Text: (&item{body: b}).text()})
+	}
 }
 
 // text is what was said or written in an item, as far as it is known.
