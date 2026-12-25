@@ -2,7 +2,6 @@ package admin
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -38,9 +37,6 @@ func TestOtherModels(t *testing.T) {
 	g.s.Agents.Engine.Settle = g.s.Store.Settle
 	g.signIn()
 	for _, x := range caps.Types[1:] {
-		if !slices.Contains(caps.Relayed, caps.Service(x.APIs[0])) {
-			continue
-		}
 		id := g.addOther(x.ID, "m-"+string(x.ID))[0]
 		out := g.must("POST", "/api/members/"+id+"/test", obj{})
 		if out["works"] != true || len(out["tests"].([]any)) == 0 {
@@ -48,7 +44,7 @@ func TestOtherModels(t *testing.T) {
 		}
 	}
 	cfg := g.s.Store.Snapshot()
-	for name, want := range map[string]string{"embedding": "dimensions", "transcription": "transcript_formats", "speech": "audio_formats"} {
+	for name, want := range map[string]string{"embedding": "dimensions", "transcription": "transcript_formats", "speech": "audio_formats", "realtime": "turn_detection"} {
 		if s := cfg.Model("my-" + name).Members[0].Tested; s[want].V == nil {
 			t.Errorf("the test of %s found out nothing about %s: %v", name, want, s)
 		}

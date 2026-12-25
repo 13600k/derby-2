@@ -699,6 +699,13 @@ func (e *Engine) Test(ctx context.Context, cfg *store.Config, m *store.LogicalMo
 	}
 	set := mem.Caps()
 	c := &candidate{e: ep, m: mem, kind: upstream.KindOf(ep.Kind), caps: set, model: m}
+	switch m.Type {
+	case caps.RealtimeVoice:
+		_, fail := e.greet(ctx, c)
+		return fail
+	case caps.Video:
+		return e.knock(ctx, cfg, c)
+	}
 	x := &relay{e: e, j: &Job{Config: cfg, Model: m, Media: media.Sample(m.Type, set), Header: http.Header{}, Sink: void{}}, res: &Result{}, began: time.Now(), ref: m.Reference, audio: media.CommonAudio([]caps.Set{set})}
 	if m.Type == caps.Embedding {
 		for range 6 {

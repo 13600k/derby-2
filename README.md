@@ -38,6 +38,8 @@ network such as Tailscale, or put a proxy with HTTPS in front.
 | `:8420/v1/embeddings`, `/v1/rerank` | Search |
 | `:8420/v1/audio/transcriptions`, `/translations`, `/speech` | Audio |
 | `:8420/v1/images/generations`, `/edits` | Pictures |
+| `:8420/v1/realtime` | Voice conversations over a WebSocket, as in OpenAI's Realtime API |
+| `:8420/v1/videos`, `/edits`, `/extensions` | Videos, as jobs |
 | `:8420/v1/models` | What each model can do, and which member sets each limit |
 | `:8420/llms.txt` | The same in plain text, for agents to read |
 
@@ -140,6 +142,40 @@ be of that type.
 - whisper.cpp needs `--inference-path /v1/audio/transcriptions`. stable-diffusion.cpp
   only answers to its IP address, unless you start it with `--cors-origins` and the
   address the router uses, such as `http://gpu-box:8368`.
+
+## Voice conversations
+
+Agents connect to `ws://your-router:8420/v1/realtime?model=...` and use the events
+of OpenAI's Realtime API. Members can be OpenAI, xAI, vLLM-Omni, LocalAI or a
+llama.cpp server with an audio model.
+
+- **When a member fails, another one goes on.** It gets the instructions, the tools
+  and the conversation so far. What was said comes from the transcript, so
+  members without transcripts, such as llama.cpp, pass on less.
+- A reply that breaks off is ended as failed, and the next member answers again.
+- OpenAI ends a session after 60 minutes. The router then opens another one, and
+  the agent's connection stays.
+- Members differ in whether they notice when someone stops talking. An agent that
+  needs it should ask for `turn_detection`, and then gets a member that has it.
+- WebRTC, Gemini Live and sessions that only transcribe are not supported.
+
+## Videos
+
+`POST /v1/videos` begins a video and answers with an ID. `GET /v1/videos/{id}` says
+how far it is, and `/content` gives the video. Members can be OpenRouter, xAI,
+Gemini, vLLM-Omni, stable-diffusion.cpp or anything with OpenAI's API for videos.
+
+- **A video is begun once.** Another member is asked only if the first one certainly
+  has not begun. If that isn't known, the agent gets the error `outcome_unknown`,
+  because asking again could cost twice. With OpenRouter the router can ask again
+  safely.
+- A video stays with the member that makes it. The router follows it, also after a
+  restart, and counts the cost when it is done.
+- An agent that sends an `Idempotency-Key` can repeat its request without getting a
+  second video.
+- **The router keeps no videos.** Members delete them after hours or days, so agents
+  should fetch them soon.
+- "Test it now" makes no video. It only checks the server and the key.
 
 ## Look after it
 

@@ -17,6 +17,15 @@ import (
 func (e *Engine) Probe(ctx context.Context, cfg *store.Config, m *store.LogicalModel, mem *store.Member) (caps.Set, []upstream.Test, *dialect.APIError) {
 	ep := cfg.Endpoint(mem.EndpointID)
 	e.State.forget(ep, mem)
+	if m.Type == caps.RealtimeVoice {
+		turns, fail := e.greet(ctx, &candidate{e: ep, m: mem, kind: upstream.KindOf(ep.Kind), caps: mem.Caps(), model: m})
+		if fail != nil {
+			return nil, nil, fail
+		}
+		found := caps.Set{}
+		found.Put("turn_detection", turns, caps.Tested)
+		return found, []upstream.Test{{Name: "Holds a conversation", Result: "yes"}, {Name: "Notices when someone stops talking", Result: map[bool]string{true: "yes", false: "no"}[turns]}}, nil
+	}
 	first := m.Reference == nil
 	if fail := e.Test(ctx, cfg, m, mem); fail != nil {
 		return nil, nil, fail
@@ -93,6 +102,9 @@ func (e *Engine) Probe(ctx context.Context, cfg *store.Config, m *store.LogicalM
 		}
 	case caps.Image:
 		note("Draws a picture", nil)
+	case caps.Video:
+		note("Takes requests for videos", nil)
+		tests[0].Detail = "No video was made for this test, because that costs money and takes minutes."
 	}
 	return found, tests, nil
 }

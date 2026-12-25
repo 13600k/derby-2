@@ -88,7 +88,7 @@ In `internal/media`, not in a package of its own, because it needs the same form
 
 ### Task 6: Finding out, listing, documentation
 
-- [ ] Live test of a realtime member (one short written turn), a free check of a video member, `/v1/models`, `/llms.txt`, README.
+- [x] Live test of a realtime member (one short written turn), a free check of a video member, `/v1/models`, `/llms.txt`, README.
 
 ### Task 7: Web UI
 

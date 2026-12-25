@@ -449,16 +449,21 @@ func TestServersWithoutTheAPI(t *testing.T) {
 
 func TestEveryTypeCanBeTested(t *testing.T) {
 	for _, x := range caps.Types {
-		if x.ID != caps.Language && !slices.Contains(caps.Relayed, caps.Service(x.APIs[0])) {
-			continue
-		}
 		g := other(t, x.ID, 1)
+		g.member(0).Timers.FirstToken = 2
 		if fail := g.e.Test(t.Context(), g.cfg, g.model(), g.member(0)); fail != nil {
 			t.Errorf("%s: %v", x.ID, fail)
 		}
 		g.fakes[0].Set("", fakellm.Broken)
 		if fail := g.e.Test(t.Context(), g.cfg, g.model(), g.member(0)); fail == nil {
 			t.Errorf("%s: a broken server passed", x.ID)
+		}
+		g.fakes[0].Set("", fakellm.Auth)
+		if fail := g.e.Test(t.Context(), g.cfg, g.model(), g.member(0)); fail == nil || fail.Class != dialect.Auth {
+			t.Errorf("%s: a wrong key: %v", x.ID, fail)
+		}
+		if n := len(g.fakes[0].Films()); n != 0 {
+			t.Errorf("%s: %d videos were made", x.ID, n)
 		}
 	}
 }

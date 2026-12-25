@@ -66,6 +66,12 @@ Send your API key as "Authorization: Bearer <key>" or "x-api-key: <key>".
 - POST /v1/audio/transcriptions and /v1/audio/translations: speech to text
 - POST /v1/audio/speech: text to speech
 - POST /v1/images/generations and /v1/images/edits: pictures, always as base64
+- GET /v1/realtime?model=<model>, as a WebSocket: a conversation by voice, with
+  the events of OpenAI's Realtime API. If an endpoint fails, another one goes on
+  with the conversation. Ask for turn detection yourself if you want it
+- POST /v1/videos, /v1/videos/edits and /v1/videos/extensions: begin a video, as
+  in OpenAI's API. GET /v1/videos/{id} says how far it is, its /content gives the
+  video, and DELETE stops it. Fetch videos soon, because endpoints delete them
 - GET /v1/models: every model with its type, limits, features, prices and speed
 
 A model works with the APIs of its type, which "derby2.apis" lists. The first
@@ -90,6 +96,8 @@ it is not known for all of them.
 - x-derby2-session: a name for the piece of work you are doing. Keeping it the
   same between requests keeps you on the endpoint that has your prompt cached.
 - x-derby2-agent and x-derby2-parent: for subagents, a name for each
+- Idempotency-Key, for POST /v1/videos: a name for this one video. Sending the
+  request again with it gives you the same video, and doesn't cost anything
 
 ## Errors
 
@@ -101,6 +109,8 @@ it is not known for all of them.
 - 400 loop_detected: you repeated the same tool call with the same result. Try
   something else.
 - 400 wrong_api: the model is of another type. The message says where to call it.
+- 502 outcome_unknown: an endpoint broke off while a video was requested, so it
+  may or may not be in the making. Ask again only if it may cost twice.
 - Audio that ends with a broken connection is incomplete. Send the request again.
 - An error event in a stream: the endpoint broke off. Discard that reply, do not
   run its tool calls, and send the request again.

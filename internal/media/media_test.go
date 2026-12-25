@@ -548,7 +548,7 @@ func TestWhatIsLoggedOfAnUpload(t *testing.T) {
 func TestSamples(t *testing.T) {
 	for _, x := range caps.Types[1:] {
 		if !slices.Contains(caps.Relayed, caps.Service(x.APIs[0])) {
-			continue
+			continue // tested in other ways
 		}
 		r := Sample(x.ID, caps.Set{})
 		if r == nil || !x.ID.Offers(r.Service) {

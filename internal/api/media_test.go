@@ -201,7 +201,7 @@ func TestOthersAreListed(t *testing.T) {
 		t.Errorf("%v: %s", err, got)
 	}
 	_, got = g.call("GET", "/llms.txt", "")
-	for _, w := range []string{"/v1/embeddings", "/v1/rerank", "/v1/audio/transcriptions", "/v1/audio/speech", "/v1/images/generations", "my-speech"} {
+	for _, w := range []string{"/v1/embeddings", "/v1/rerank", "/v1/audio/transcriptions", "/v1/audio/speech", "/v1/images/generations", "/v1/realtime", "/v1/videos", "outcome_unknown", "Idempotency-Key", "my-speech"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("/llms.txt doesn't mention %s", w)
 		}
