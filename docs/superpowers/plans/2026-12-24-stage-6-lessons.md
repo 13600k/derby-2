@@ -33,24 +33,24 @@
 
 **Produces:** `func (c *Client) ollama(ctx, e, secret string, out []Found)` and `lmstudio(...)`, called by `Models`; they fill `Reported`, `Slots`, `Type` in place. `Kind.Cuts []dialect.Format`. `caps` key `reasoning_efforts` for llama.cpp, Ollama and LM Studio.
 
-- [ ] Tests with the recorded answers of the real Ollama (window 4,096 while the maximum is 40,960; `num_ctx` of an old version; `/api/ps` as the last resort; unknown when nothing says so), documented answers of LM Studio (loaded and not loaded, old `/api/v0`), and llama.cpp's `reasoning_effort_levels`.
-- [ ] A server that answers slowly or wrongly leaves the facts out and never hides the list. At most 8 questions at once.
-- [ ] `fill` keeps the last known window while a server doesn't tell it.
+- [x] Tests with the recorded answers of the real Ollama (window 4,096 while the maximum is 40,960; `num_ctx` of an old version; `/api/ps` as the last resort; unknown when nothing says so), documented answers of LM Studio (loaded and not loaded, old `/api/v0`), and llama.cpp's `reasoning_effort_levels`.
+- [x] A server that answers slowly or wrongly leaves the facts out and never hides the list. At most 8 questions at once.
+- [x] `fill` keeps the last known window while a server doesn't tell it.
 - [ ] The model page warns about a window below 16,384 on Ollama and LM Studio and names the setting.
 
 ### Task 2: No silent cut (`internal/route/choose.go`, `shorten.go`)
 
 **Produces:** `candidate.format` is Responses for a request with more bytes than the window has tokens, if the endpoint has that API, the member's format isn't fixed, and the request has no `stop` and no `Needs`. `(e *Engine) overflows(j, c) bool` refuses the rest as `TooLong` with code `context_length_exceeded`.
 
-- [ ] `fakellm` behaves like Ollama: Chat and Messages cut, Responses refuses in Ollama's words.
-- [ ] Tests: agents on all three APIs, streamed or not; short requests stay raw; with `stop`; without the Responses API; larger member takes over; `Window: largest` shortens; the characters-per-token average doesn't learn from a cut reply.
-- [ ] The real Ollama gives the same results.
+- [x] `fakellm` behaves like Ollama: Chat and Messages cut, Responses refuses in Ollama's words.
+- [x] Tests: agents on all three APIs, streamed or not; short requests stay raw; with `stop`; without the Responses API; larger member takes over; `Window: largest` shortens; the characters-per-token average doesn't learn from a cut reply.
+- [x] The real Ollama gives the same results.
 
 ### Task 3: Rules of strict members (`internal/dialect`, `internal/upstream/kinds.go`)
 
 **Produces:** settings `tool_ids` (raw patch), `messages.order` (structural), next to `messages.system`. `editMessages(body, fn) ([]byte, error)` leaves untouched messages as they are. `nineID(id string) string`.
 
-- [ ] Tests: IDs that fit stay; call and result agree in raw, translated and rewritten requests; order rules for each refusal text; a 500 with a template's words is the request's fault and rests nobody; the first refusal costs one repeat, later requests none.
+- [x] Tests: IDs that fit stay; call and result agree in raw, translated and rewritten requests; order rules for each refusal text; a 500 with a template's words is the request's fault and rests nobody; the first refusal costs one repeat, later requests none.
 
 ### Task 4: Replies with reasoning inside the text (`internal/dialect/chat.go`)
 

@@ -54,6 +54,15 @@ func TestOllamaCutsNothing(t *testing.T) {
 		if r.Result.Err == nil || r.Result.Err.Class != dialect.TooLong || !strings.Contains(r.Result.Err.Message, "4000 tokens") {
 			t.Fatalf("%s: %+v", f, r.Result)
 		}
+		whole := func(n int) *Result {
+			return g.do(t.Context(), g.job(f, strings.Replace(long(f, n), `"stream":true`, `"stream":false`, 1), nil)).Result
+		}
+		if r := whole(8); r.Err != nil || r.Attempts[0].Format != dialect.Responses {
+			t.Fatalf("%s, not streamed: %+v", f, r)
+		}
+		if r := whole(40); r.Err == nil || r.Err.Class != dialect.TooLong {
+			t.Fatalf("%s, not streamed: %+v", f, r)
+		}
 		g.uncut()
 	}
 }
