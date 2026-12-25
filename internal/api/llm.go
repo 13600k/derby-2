@@ -17,6 +17,7 @@ import (
 	"github.com/13600k/derby-2/internal/guard"
 	"github.com/13600k/derby-2/internal/obs"
 	"github.com/13600k/derby-2/internal/route"
+	"github.com/13600k/derby-2/internal/session"
 	"github.com/13600k/derby-2/internal/store"
 )
 
@@ -137,6 +138,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, f dialect.Format,
 		rec.Prompt, rec.Flags = raw, append(rec.Flags, "prompt")
 	}
 	received := raw
+	trail := session.Before(req) // without the router's note, which the agent won't send next time
 	if found := guard.Loops(req); found != nil {
 		rec.Detail.Loop, rec.Flags = found, append(rec.Flags, "loop")
 		switch k.Loop {
@@ -156,11 +158,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, f dialect.Format,
 	}
 	defer release()
 
+	// In the other APIs, agents carry the reasoning themselves.
+	var remember func(*dialect.Response)
+	if f == dialect.Chat && !cfg.Settings.ForgetReasoning {
+		remember = s.Recall.Restore(k.ID, trail, req)
+	}
+
 	ctx, done := s.track(r.Context(), k.ID)
 	defer done()
 	out := &stream{w: w, rc: http.NewResponseController(w)}
 	res := s.Engine.Serve(ctx, &route.Job{ID: rec.ID, Config: cfg, Model: m, Format: f, Body: raw, Request: req, Header: r.Header, Identity: who, Sink: out, Keep: keep,
-		Login: loginOf(r), Query: r.URL.RawQuery, Received: received})
+		Login: loginOf(r), Query: r.URL.RawQuery, Received: received, Remember: remember})
 	s.note(rec, k, res)
 
 	switch {
@@ -208,6 +216,7 @@ func asFailure(err error) *dialect.APIError {
 func (s *Server) note(rec *obs.Record, k *store.APIKey, res *route.Result) {
 	rec.Tries = len(res.Attempts)
 	rec.Detail.Attempts, rec.Detail.Dropped, rec.Detail.WaitedMS = res.Attempts, res.Info.Dropped, res.Waited.Milliseconds()
+	rec.Detail.Recalled = res.Info.Recalled
 	rec.FirstMS, rec.Cost = res.First.Milliseconds(), res.Cost
 	if len(res.Attempts) > 0 {
 		rec.Member = last(res).Member

@@ -229,6 +229,8 @@ type Settings struct {
 	OTLPEndpoint   string   `json:"otlp_endpoint"`
 	MetricsPublic  bool     `json:"metrics_public"` // serve /metrics without signing in
 	CacheGB        int      `json:"cache_gb"`       // for the saved KV caches of one group
+	// ForgetReasoning turns off that reasoning is kept for agents that lose it.
+	ForgetReasoning bool `json:"forget_reasoning"`
 }
 
 // DefaultCacheGB also stands in for 0, which older settings have.

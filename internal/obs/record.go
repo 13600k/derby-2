@@ -56,6 +56,9 @@ type Detail struct {
 	WaitedMS int64           `json:"waited_ms"`
 	Loop     *guard.Finding  `json:"loop"`
 	Used     media.Used      `json:"used,omitzero"` // by models that are not language models
+	// Recalled is how many earlier replies got the reasoning back that the agent
+	// left out.
+	Recalled int `json:"recalled"`
 }
 
 // Recorder writes records in the background. A slow or broken database costs

@@ -34,6 +34,7 @@ type Server struct {
 	Store    *store.Store
 	Engine   *route.Engine
 	Index    *session.Index
+	Recall   *session.Recall
 	Limiter  *guard.Limiter
 	Recorder *obs.Recorder
 	Version  string
@@ -296,14 +297,20 @@ func (s *Server) Running() map[string]int {
 	return out
 }
 
-// Enforce ends the open requests of keys that are no longer valid. It runs after
-// every change of settings, and now and then for keys that expire.
+// Enforce ends the open requests of keys that are no longer valid, and forgets
+// what was remembered for them. It runs after every change of settings, and now
+// and then for keys that expire.
 func (s *Server) Enforce(cfg *store.Config) {
+	valid := func(id string) bool {
+		k := cfg.Key(id)
+		return k != nil && k.Active(time.Now())
+	}
 	for id := range s.Running() {
-		if k := cfg.Key(id); k == nil || !k.Active(time.Now()) {
+		if !valid(id) {
 			s.end(id, &dialect.APIError{Class: dialect.Denied, Status: 401, Type: "authentication_error", Code: "invalid_api_key", Message: "This API key was revoked or has expired."})
 		}
 	}
+	s.Recall.Prune(func(id string) bool { return !cfg.Settings.ForgetReasoning && valid(id) })
 	s.stopFilms(cfg)
 }
 

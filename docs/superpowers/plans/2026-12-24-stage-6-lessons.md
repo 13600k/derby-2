@@ -66,9 +66,9 @@
 
 **Consumes:** task 5. It puts sealed reasoning into the decoded conversation, so nothing private is ever part of a body. **Produces:** `Block.Message int`, `EncodeOptions.Reads func(Origin) bool` and `Field string`, `dialect.PutReasoning` for requests that pass unchanged otherwise, `upstream.SameModel(a, b string) bool`, `Job.Remember func(*dialect.Response)`, `Settings.ForgetReasoning`, `Detail.Recalled int`, setting `messages.no_reasoning`.
 
-- [ ] `fakellm`: strict DeepSeek, and a Claude that checks signatures and their order.
-- [ ] Tests end to end for a Chat agent that drops reasoning: Claude, Responses, OpenRouter details, own servers in their own field, another server with the same model; an unknown reply in the middle; review focus 2; two refusals stop it; off in Settings; nothing in the log database or prompt log; nothing private reaches a member.
-- [ ] DeepSeek: note, then thinking off, then the next member.
+- [x] `fakellm`: strict DeepSeek, and a Claude that checks signatures and their order.
+- [x] Tests end to end for a Chat agent that drops reasoning: Claude, Responses, OpenRouter details, own servers in their own field, another server with the same model; an unknown reply in the middle; review focus 2; two refusals stop it; off in Settings; nothing in the log database or prompt log; nothing private reaches a member.
+- [x] DeepSeek: note, then thinking off, then the next member.
 - [ ] Traffic and Settings show it.
 
 ### Task 7: Real load (`internal/upstream/load.go`, `internal/route/load.go`)

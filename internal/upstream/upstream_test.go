@@ -177,12 +177,36 @@ func TestLearn(t *testing.T) {
 		{bad("messages[2].tool_calls[0].id", "string_above_max_length", "Invalid 'messages[2].tool_calls[0].id': string too long. Expected a string with maximum length 40, but got a string with length 52 instead."), []string{"tool_ids.plain"}},
 		{bad("", "", "Unexpected role 'system' after role 'tool'"), []string{"messages.system"}},
 		{bad("", "", "Unexpected role 'user' after role 'tool'"), []string{"messages.order"}},
+		{bad("", "", "The `reasoning_content` in the thinking mode must be passed back to the API."), []string{NoReasoning}},
+		{bad("", "", "thinking is enabled but reasoning_content is missing in assistant tool call message at index 2"), []string{NoReasoning}},
 		{bad("", "", "reasoning_effort: Extra inputs are not permitted"), []string{"reasoning_effort.xhigh"}},
 		{bad("model", "unsupported_value", "The model is not supported"), nil},
 		{bad("temperature", "", "temperature must be between 0 and 2"), nil},
 	} {
 		if got := Learn(dialect.Responses, x.err, "xhigh"); !reflect.DeepEqual(got, x.want) {
 			t.Errorf("%s: got %v, want %v", x.err.Message, got, x.want)
+		}
+	}
+}
+
+func TestSameModel(t *testing.T) {
+	for _, same := range [][]string{
+		{"Qwen/Qwen3-8B", "qwen3:8b", "qwen3:8b-q4_K_M", "Qwen3-8B-Q4_K_M.gguf", "Qwen/Qwen3-8B-AWQ", "hf.co/unsloth/Qwen3-8B-GGUF:Q8_0", "Qwen3-8B-UD-Q4_K_XL.gguf", "mlx-community/Qwen3-8B-MLX-4bit", "nvidia/Qwen3-8B-FP8"},
+		{"openai/gpt-oss-20b", "gpt-oss:20b"},
+		{"deepseek-ai/DeepSeek-V3.2", "deepseek-v3.2"},
+		{"llama:latest", "llama"},
+	} {
+		for _, name := range same {
+			if !SameModel(same[0], name) {
+				t.Errorf("%s and %s are the same (%s, %s)", same[0], name, plainName(same[0]), plainName(name))
+			}
+		}
+	}
+	for _, x := range [][2]string{
+		{"qwen3:8b", "qwen3:32b"}, {"gpt-oss:20b", "gpt-oss:120b"}, {"deepseek-v3.2", "deepseek-v3.1"}, {"Qwen3-8B", "Qwen3-8B-Base"}, {"Qwen3-4B-Thinking-2507", "Qwen3-4B"}, {"claude-opus-5-6", "claude-opus-5-5"},
+	} {
+		if SameModel(x[0], x[1]) {
+			t.Errorf("%s and %s are different", x[0], x[1])
 		}
 	}
 }

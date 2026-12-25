@@ -49,7 +49,7 @@ func newRig(t *testing.T) *rig {
 	llm := httptest.NewServer(g.fake)
 	g.llm = llm.URL
 	client := upstream.NewClient("test", st.Secret)
-	agents := &api.Server{Store: st, Index: session.NewIndex(), Limiter: guard.NewLimiter(), Recorder: obs.NewRecorder(st, "test"), Engine: route.NewEngine(client, upstream.NewFetcher(), dialect.NewSealer(st.Box.Derive("reasoning")))}
+	agents := &api.Server{Store: st, Index: session.NewIndex(), Recall: session.NewRecall(nil), Limiter: guard.NewLimiter(), Recorder: obs.NewRecorder(st, "test"), Engine: route.NewEngine(client, upstream.NewFetcher(), dialect.NewSealer(st.Box.Derive("reasoning")))}
 	st.OnChange(agents.Enforce)
 	g.s = &Server{Store: st, Agents: agents, Client: client, Catalog: &Catalog{Store: st, Client: client}, Version: "test",
 		Files: fstest.MapFS{"index.html": {Data: []byte("<!doctype html>UI")}, "assets/a.js": {Data: []byte("1")}}}

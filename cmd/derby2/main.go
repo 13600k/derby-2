@@ -176,7 +176,7 @@ func serve() error {
 		}
 		return int64(gb) << 30
 	}
-	agents := &api.Server{Store: st, Engine: engine, Index: session.NewIndex(), Limiter: guard.NewLimiter(), Recorder: obs.NewRecorder(st, version), Version: version}
+	agents := &api.Server{Store: st, Engine: engine, Index: session.NewIndex(), Recall: session.NewRecall(engine.Sealer), Limiter: guard.NewLimiter(), Recorder: obs.NewRecorder(st, version), Version: version}
 	catalog := &admin.Catalog{Store: st, Client: client}
 	ui := &admin.Server{Store: st, Agents: agents, Client: client, Catalog: catalog, Files: web.Files(), Version: version, Started: time.Now().UTC()}
 
