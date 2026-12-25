@@ -25,7 +25,7 @@ func other(t *testing.T, typ caps.Type, n int) *rig {
 	g := newRig(t, slices.Repeat([]dialect.Format{dialect.Chat}, n)...)
 	g.model().Type, g.model().Stickiness = typ, store.NotSticky
 	for i := range g.cfg.Endpoints {
-		g.cfg.Endpoints[i].Services = caps.Services
+		g.cfg.Endpoints[i].Services = caps.Relayed
 	}
 	var mu sync.Mutex
 	g.e.Settle = func(id string, ref *store.Reference) (*store.Reference, error) {
@@ -449,6 +449,9 @@ func TestServersWithoutTheAPI(t *testing.T) {
 
 func TestEveryTypeCanBeTested(t *testing.T) {
 	for _, x := range caps.Types {
+		if x.ID != caps.Language && !slices.Contains(caps.Relayed, caps.Service(x.APIs[0])) {
+			continue
+		}
 		g := other(t, x.ID, 1)
 		if fail := g.e.Test(t.Context(), g.cfg, g.model(), g.member(0)); fail != nil {
 			t.Errorf("%s: %v", x.ID, fail)

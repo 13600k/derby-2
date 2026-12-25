@@ -45,6 +45,9 @@ type Detected struct {
 // normalise accepts what people paste: a bare host, or a full request address.
 func normalise(base string) (string, error) {
 	base = strings.TrimSpace(base)
+	if scheme, rest, ok := strings.Cut(base, "://"); ok && (scheme == "ws" || scheme == "wss") {
+		base = strings.Replace(scheme, "ws", "http", 1) + "://" + rest // the address of a socket
+	}
 	if !strings.Contains(base, "://") {
 		host, _, _ := strings.Cut(base, "/")
 		name := host
@@ -293,6 +296,9 @@ func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) (
 		list.Data = list.Models
 	}
 	out := []Found{}
+	if e.Kind == "openrouter" {
+		out = c.videoModels(ctx, e, secret)
+	}
 	for _, l := range list.Data {
 		embeds := slices.Contains(l.Methods, "embedContent")
 		if e.Kind == "gemini" && !embeds && !slices.Contains(l.Methods, "generateContent") {
@@ -304,6 +310,8 @@ func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) (
 		}
 		if t, sure := only(e); sure {
 			f.Type = t
+		} else if in, _ := f.Reported.List("input_modalities"); e.Kind == "llamacpp" && slices.Contains(e.Services, caps.Realtime) && slices.Contains(in, "audio") {
+			f.Type = caps.RealtimeVoice
 		}
 		if l.Meta != nil && f.Type == caps.Embedding {
 			f.Reported.Put("dimensions", l.Meta.Length, caps.Reported)

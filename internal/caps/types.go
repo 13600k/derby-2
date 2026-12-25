@@ -12,6 +12,8 @@ const (
 	Transcription Type = "transcription"
 	Speech        Type = "speech"
 	Image         Type = "image"
+	RealtimeVoice Type = "realtime"
+	Video         Type = "video"
 )
 
 func (t Type) String() string {
@@ -25,17 +27,33 @@ func (t Type) String() string {
 type Service string
 
 const (
-	Embeddings     Service = "embeddings"
-	Reranking      Service = "rerank"
-	Transcriptions Service = "transcriptions"
-	Translations   Service = "translations"
-	Speaking       Service = "speech"
-	Images         Service = "images"
-	ImageEdits     Service = "image_edits"
+	Embeddings      Service = "embeddings"
+	Reranking       Service = "rerank"
+	Transcriptions  Service = "transcriptions"
+	Translations    Service = "translations"
+	Speaking        Service = "speech"
+	Images          Service = "images"
+	ImageEdits      Service = "image_edits"
+	Realtime        Service = "realtime"
+	Videos          Service = "videos"
+	VideoEdits      Service = "video_edits"
+	VideoExtensions Service = "video_extensions"
 )
 
+// Relayed are the services where one request gets one reply.
+var Relayed = []Service{Embeddings, Reranking, Transcriptions, Translations, Speaking, Images, ImageEdits}
+
 // Services lists them all, in the order the UI shows them.
-var Services = []Service{Embeddings, Reranking, Transcriptions, Translations, Speaking, Images, ImageEdits}
+var Services = slices.Concat(Relayed, []Service{Realtime, Videos, VideoEdits, VideoExtensions})
+
+// Method is how the service is called. Realtime starts as a GET that becomes a
+// WebSocket.
+func (s Service) Method() string {
+	if s == Realtime {
+		return "GET"
+	}
+	return "POST"
+}
 
 // Path is where agents find the service.
 func (s Service) Path() string {
@@ -46,6 +64,10 @@ func (s Service) Path() string {
 		return "/v1/images/generations"
 	case ImageEdits:
 		return "/v1/images/edits"
+	case VideoEdits:
+		return "/v1/videos/edits"
+	case VideoExtensions:
+		return "/v1/videos/extensions"
 	}
 	return "/v1/" + string(s)
 }
@@ -80,6 +102,12 @@ var Types = []TypeInfo{
 		"voices", "audio_formats", "max_characters", "price_characters", "price_input", "price_output", "quantization"}, nil},
 	{Image, "Images", []string{"images", "image_edits"}, []string{
 		"image_edits", "image_formats", "max_images", "price_image", "price_input", "price_output", "quantization"}, nil},
+	{RealtimeVoice, "Realtime voice", []string{"realtime"}, []string{
+		"context_window", "max_output_tokens", "input_modalities", "output_modalities", "turn_detection", "tools", "voices", "live_audio_formats",
+		"price_minute", "price_input", "price_output", "price_cache_read", "price_audio_input", "price_audio_output", "quantization"},
+		map[string]string{"price_minute": "$ per minute of conversation"}},
+	{Video, "Video", []string{"videos", "video_edits", "video_extensions"}, []string{
+		"video_from_image", "video_edits", "video_extensions", "video_sizes", "max_seconds", "sound", "price_second", "quantization"}, nil},
 }
 
 // InfoOf returns the description of a type, or nil if there is none.

@@ -88,6 +88,17 @@ var Fields = []Field{
 	{"price_minute", "$ per minute of audio", "Price", Num, Range, nil},
 	{"price_characters", "$ per million characters", "Price", Num, Range, nil},
 	{"price_image", "$ per picture", "Price", Num, Range, nil},
+	{"turn_detection", "Notices when someone stops talking", "Input and output", Bool, All, nil},
+	{"live_audio_formats", "Audio formats", "Input and output", List, Common, []string{"pcm", "pcmu", "pcma", "opus"}},
+	{"price_audio_input", "Audio input, $ per million tokens", "Price", Num, Range, nil},
+	{"price_audio_output", "Audio output, $ per million tokens", "Price", Num, Range, nil},
+	{"video_from_image", "Starts from a picture", "Input and output", Bool, All, nil},
+	{"video_edits", "Edits videos", "Input and output", Bool, All, nil},
+	{"video_extensions", "Continues videos", "Input and output", Bool, All, nil},
+	{"video_sizes", "Sizes", "Input and output", List, Common, nil},
+	{"max_seconds", "Longest video, in seconds", "Limits", Int, Smallest, nil},
+	{"sound", "Videos with sound", "Input and output", Bool, All, nil},
+	{"price_second", "$ per second of video", "Price", Num, Range, nil},
 }
 
 var byKey = func() map[string]*Field {

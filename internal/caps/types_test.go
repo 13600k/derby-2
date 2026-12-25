@@ -86,3 +86,26 @@ func TestListingSaysWhatAModelIsFor(t *testing.T) {
 		t.Errorf("Codex is told about models it can't use: %s", got)
 	}
 }
+
+func TestServicesOfRealtimeAndVideo(t *testing.T) {
+	for s, want := range map[Service]string{Embeddings: "POST /v1/embeddings", Realtime: "GET /v1/realtime", Videos: "POST /v1/videos", VideoEdits: "POST /v1/videos/edits", VideoExtensions: "POST /v1/videos/extensions"} {
+		if got := s.Method() + " " + s.Path(); got != want {
+			t.Errorf("%s is at %s, want %s", s, got, want)
+		}
+	}
+	if !RealtimeVoice.Offers(Realtime) || !Video.Offers(VideoExtensions) || Video.Offers(Realtime) || Speech.Offers(Realtime) {
+		t.Error("a type offers the wrong services")
+	}
+	if slices.Contains(Relayed, Realtime) || slices.Contains(Relayed, Videos) || len(Services) != len(Relayed)+4 {
+		t.Error("only requests with one reply can be relayed")
+	}
+	a, b := Set{}, Set{}
+	a.Put("live_audio_formats", []string{"pcm", "opus", "pcmu"}, Catalog)
+	b.Put("live_audio_formats", []string{"pcm"}, Catalog)
+	a.Put("turn_detection", true, Catalog)
+	b.Put("turn_detection", false, Catalog)
+	m := MergeAs(RealtimeVoice, []Named{{"a", a}, {"b", b}}, false)
+	if m.Bool("turn_detection") || !slices.Equal(m.List("live_audio_formats"), []string{"pcm"}) {
+		t.Errorf("got %+v", m.Values)
+	}
+}

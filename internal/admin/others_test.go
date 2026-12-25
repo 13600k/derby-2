@@ -2,6 +2,7 @@ package admin
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,6 +38,9 @@ func TestOtherModels(t *testing.T) {
 	g.s.Agents.Engine.Settle = g.s.Store.Settle
 	g.signIn()
 	for _, x := range caps.Types[1:] {
+		if !slices.Contains(caps.Relayed, caps.Service(x.APIs[0])) {
+			continue
+		}
 		id := g.addOther(x.ID, "m-"+string(x.ID))[0]
 		out := g.must("POST", "/api/members/"+id+"/test", obj{})
 		if out["works"] != true || len(out["tests"].([]any)) == 0 {
@@ -139,7 +143,7 @@ func TestOldEndpointsAreLookedAt(t *testing.T) {
 	if err := g.s.Catalog.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := g.s.Store.Snapshot().Endpoints[0].Services; len(got) != len(caps.Services) {
+	if got := g.s.Store.Snapshot().Endpoints[0].Services; len(got) != len(caps.Relayed) {
 		t.Errorf("got %v", got)
 	}
 }

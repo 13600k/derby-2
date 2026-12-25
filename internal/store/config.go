@@ -160,6 +160,9 @@ func TimersFor(t caps.Type) Timers {
 	if t == caps.Transcription || t == caps.Image {
 		d.FirstToken = 600
 	}
+	if t == caps.RealtimeVoice { // someone is on the line
+		d.FirstToken, d.Gap = 30, 30
+	}
 	return d
 }
 

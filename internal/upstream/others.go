@@ -2,9 +2,11 @@ package upstream
 
 import (
 	"context"
+	"encoding/json/v2"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +21,8 @@ var typeNames = []struct {
 	typ  caps.Type
 	name *regexp.Regexp
 }{
+	{caps.RealtimeVoice, regexp.MustCompile(`realtime|(^|[/_-])voice[-_.]`)},
+	{caps.Video, regexp.MustCompile(`(^|[/_-])(video|veo|sora|wan|ltx|hunyuanvideo|cogvideox)([-_.0-9]|$)|^gemini-omni-`)},
 	{caps.Rerank, regexp.MustCompile(`rerank`)},
 	{caps.Embedding, regexp.MustCompile(`embed|minilm|(^|[/_-])(bge|e5|gte)[-_.]`)},
 	{caps.Transcription, regexp.MustCompile(`whisper|transcri|(^|[/_-])(parakeet|canary)[-_.]`)},
@@ -77,6 +81,10 @@ func (c *Client) Offers(ctx context.Context, e *store.Endpoint, secret string) (
 	var wg sync.WaitGroup
 	for i, p := range paths {
 		wg.Go(func() {
+			if p.path == "/realtime" {
+				ok[i] = c.talks(ctx, e, secret)
+				return
+			}
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(e.BaseURL, "/")+p.path, strings.NewReader("{}"))
@@ -112,10 +120,95 @@ func (c *Client) Offers(ctx context.Context, e *store.Endpoint, secret string) (
 		offers = slices.Clone(KindOf(e.Kind).Services) // it translates at the same path
 	case e.Kind == "llamacpp" && has(caps.Reranking): // its one model does nothing else, though other paths answer
 		speaks, offers = nil, []caps.Service{caps.Reranking}
+	case e.Kind == "sdcpp":
+		offers = c.sdModes(ctx, e, secret, offers)
+	case e.Kind == "llamacpp" && has(caps.Realtime): // it talks, listens and writes
 	case e.Kind == "llamacpp" && (has(caps.Embeddings) || has(caps.Speaking)):
 		speaks = nil
 	}
 	return speaks, offers
+}
+
+// talks opens a realtime session for a moment. Only its first event tells
+// whether a server holds conversations: llama.cpp opens the connection for every
+// model, and answers a plain request with 404 for all of them.
+func (c *Client) talks(ctx context.Context, e *store.Endpoint, secret string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, fail := c.dial(ctx, e, secret, "")
+	if fail != nil {
+		return false
+	}
+	defer conn.CloseNow()
+	_, b, err := conn.Read(ctx)
+	var first struct {
+		Type string `json:"type"`
+	}
+	return err == nil && json.Unmarshal(b, &first) == nil && first.Type == "session.created"
+}
+
+// sdModes corrects what stable-diffusion.cpp offers. Its paths answer whatever
+// kind of model it runs.
+func (c *Client) sdModes(ctx context.Context, e *store.Endpoint, secret string, offers []caps.Service) []caps.Service {
+	var can struct {
+		Modes []string `json:"supported_modes"`
+	}
+	_, _, body, err := c.get(ctx, e, secret, strings.TrimSuffix(strings.TrimRight(e.BaseURL, "/"), "/v1")+"/sdcpp/v1/capabilities")
+	if err != nil || json.Unmarshal(body, &can) != nil || len(can.Modes) == 0 {
+		return offers
+	}
+	if !slices.Contains(can.Modes, "img_gen") {
+		offers = []caps.Service{}
+	}
+	if slices.Contains(can.Modes, "vid_gen") {
+		offers = append(offers, caps.Videos)
+	}
+	return offers
+}
+
+// videoModels reads OpenRouter's list of video models, which is a separate one.
+func (c *Client) videoModels(ctx context.Context, e *store.Endpoint, secret string) (out []Found) {
+	var list struct {
+		Data []struct {
+			ID        string            `json:"id"`
+			Name      string            `json:"name"`
+			Durations []float64         `json:"supported_durations"`
+			Sizes     []string          `json:"supported_sizes"`
+			Frames    []string          `json:"supported_frame_images"`
+			Tasks     []string          `json:"supported_tasks"`
+			Sound     *bool             `json:"generate_audio"`
+			Prices    map[string]string `json:"pricing_skus"`
+		} `json:"data"`
+	}
+	status, _, body, err := c.get(ctx, e, secret, strings.TrimRight(e.BaseURL, "/")+"/videos/models")
+	if err != nil || status != 200 || json.Unmarshal(body, &list) != nil {
+		return []Found{}
+	}
+	out = []Found{}
+	for _, m := range list.Data {
+		if m.ID == "" {
+			continue
+		}
+		s := caps.Set{}
+		s.Put("video_sizes", m.Sizes, caps.Reported)
+		if len(m.Durations) > 0 {
+			s.Put("max_seconds", slices.Max(m.Durations), caps.Reported)
+		}
+		s.Put("video_from_image", slices.Contains(m.Frames, "first_frame"), caps.Reported)
+		s.Put("video_edits", slices.Contains(m.Tasks, "edit"), caps.Reported)
+		s.Put("video_extensions", slices.Contains(m.Tasks, "extend"), caps.Reported)
+		if m.Sound != nil {
+			s.Put("sound", *m.Sound, caps.Reported)
+		}
+		for _, sku := range []string{"duration_seconds_with_audio", "duration_seconds", "duration_seconds_without_audio"} {
+			if v, err := strconv.ParseFloat(m.Prices[sku], 64); err == nil {
+				s.Put("price_second", v, caps.Reported)
+				break
+			}
+		}
+		out = append(out, Found{ID: m.ID, Name: m.Name, Type: caps.Video, Reported: s})
+	}
+	return out
 }
 
 // transcripts adds the formats that the router makes out of others.
@@ -203,6 +296,46 @@ func otherFacts(d *caps.Directory, kind, model string, typ caps.Type) caps.Set {
 		put("max_images", 10)
 	case "image gemini":
 		put("image_edits", false)
+	case "realtime openai":
+		put("turn_detection", true)
+		put("tools", true)
+		put("input_modalities", []string{"text", "image", "audio"})
+		put("output_modalities", []string{"text", "audio"})
+		put("live_audio_formats", []string{"pcm", "pcmu", "pcma"})
+		put("voices", []string{"alloy", "ash", "ballad", "cedar", "coral", "echo", "marin", "sage", "shimmer", "verse"})
+	case "realtime xai":
+		put("turn_detection", true)
+		put("tools", true)
+		put("input_modalities", []string{"text", "audio"})
+		put("output_modalities", []string{"text", "audio"})
+		put("live_audio_formats", []string{"pcm", "pcmu", "pcma", "opus"})
+		if strings.HasPrefix(name, "grok-voice") {
+			put("price_minute", 0.08)
+		}
+	case "realtime vllm":
+		put("live_audio_formats", []string{"pcm"})
+	case "realtime llamacpp":
+		put("turn_detection", false)
+		put("live_audio_formats", []string{"pcm"})
+	case "video xai":
+		older := name == "grok-imagine-video"
+		put("video_from_image", true)
+		put("video_edits", older)
+		put("video_extensions", older)
+		put("max_seconds", 15)
+		put("sound", true)
+	case "video gemini":
+		put("video_from_image", true)
+		put("video_edits", true)
+		put("video_extensions", true)
+		put("video_sizes", []string{"1280x720", "720x1280", "1920x1080", "1080x1920", "640x360", "360x640"})
+		put("max_seconds", 15)
+		put("sound", true)
+	case "video vllm":
+		put("video_extensions", false)
+	case "video sdcpp":
+		put("video_edits", false)
+		put("video_extensions", false)
 	case "image sdcpp":
 		put("image_formats", []string{"png", "jpeg", "webp"})
 	}

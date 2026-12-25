@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coder/websocket"
+
 	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
 	"github.com/13600k/derby-2/internal/store"
@@ -18,7 +20,18 @@ import (
 func answers(t *testing.T, post map[string]int, get map[string]string) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if text, ok := get[r.URL.Path]; ok && r.Method == "GET" {
-			_, _ = io.WriteString(w, text)
+			if r.Header.Get("Upgrade") == "" {
+				_, _ = io.WriteString(w, text)
+				return
+			}
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			if text != "" { // a server without a free slot says nothing
+				_ = c.Write(r.Context(), websocket.MessageText, []byte(text))
+			}
+			_, _, _ = c.Read(r.Context())
 			return
 		}
 		status := post[r.URL.Path]
@@ -61,8 +74,13 @@ func TestWhatServersOffer(t *testing.T) {
 		"llama.cpp, speech":     {llama("/v1/audio/speech"), map[string]string{"/props": props + `,"voices":["M2","F2"]}`, "/v1/models": one("audio")}, "llamacpp", 0, []caps.Service{caps.Speaking}, caps.Speech},
 		"whisper.cpp":           {map[string]int{"/v1/audio/transcriptions": 400}, map[string]string{"/": "\n<html><head><title>Whisper.cpp Server</title>"}, "whispercpp", 0, []caps.Service{caps.Transcriptions, caps.Translations}, caps.Transcription},
 		"sd-server":             {map[string]int{"/v1/images/generations": 400, "/v1/images/edits": 400}, map[string]string{"/sdcpp/v1/capabilities": `{"generation_features":{}}`, "/v1/models": `{"data":[{"id":"sd-cpp-local"}]}`}, "sdcpp", 0, []caps.Service{caps.Images, caps.ImageEdits}, caps.Image},
-		"vLLM, embeddings":      {map[string]int{"/v1/embeddings": 422}, map[string]string{"/version": `{"version":"1"}`, "/v1/models": `{"data":[{"id":"BAAI/bge-m3","max_model_len":8192}]}`}, "vllm", 0, []caps.Service{caps.Embeddings}, caps.Embedding},
-		"without a list":        {map[string]int{"/v1/audio/speech": 422}, nil, "custom", 0, []caps.Service{caps.Speaking}, ""},
+		"llama.cpp, voice": {llama("/v1/audio/transcriptions", "/v1/audio/speech"), map[string]string{"/props": props + `,"voices":["male","female"]}`, "/v1/realtime": `{"type":"session.created","session":{}}`,
+			"/v1/models": `{"data":[{"id":"m","architecture":{"input_modalities":["text","audio"],"output_modalities":["text","audio"]}}]}`}, "llamacpp", 3, []caps.Service{caps.Transcriptions, caps.Speaking, caps.Realtime}, caps.RealtimeVoice},
+		"llama.cpp, language, with a socket": {llama(), map[string]string{"/props": props + "}", "/v1/models": one("text"), "/v1/realtime": `{"type":"error","error":{"message":"The current model does not support realtime transcription."}}`}, "llamacpp", 3, []caps.Service{}, ""},
+		"sd-server, video":                   {map[string]int{"/v1/images/generations": 400, "/v1/images/edits": 400}, map[string]string{"/sdcpp/v1/capabilities": `{"generation_features":{},"supported_modes":["vid_gen"]}`, "/v1/models": `{"data":[{"id":"sd-cpp-local"}]}`}, "sdcpp", 0, []caps.Service{caps.Videos}, caps.Video},
+		"vLLM, video":                        {map[string]int{"/v1/videos": 422}, map[string]string{"/version": `{"version":"1"}`, "/v1/models": `{"data":[{"id":"Wan-AI/Wan2.2-TI2V-5B"}]}`}, "vllm", 0, []caps.Service{caps.Videos}, caps.Video},
+		"vLLM, embeddings":                   {map[string]int{"/v1/embeddings": 422}, map[string]string{"/version": `{"version":"1"}`, "/v1/models": `{"data":[{"id":"BAAI/bge-m3","max_model_len":8192}]}`}, "vllm", 0, []caps.Service{caps.Embeddings}, caps.Embedding},
+		"without a list":                     {map[string]int{"/v1/audio/speech": 422}, nil, "custom", 0, []caps.Service{caps.Speaking}, ""},
 	} {
 		base := answers(t, c.post, c.get)
 		for _, address := range []string{base, base + "/v1/audio/transcriptions"} {
@@ -85,7 +103,7 @@ func TestWhatServersOffer(t *testing.T) {
 			if n, _ := r.Int("dimensions"); (n == 384) != (c.typ == caps.Embedding && c.kind == "llamacpp") {
 				t.Errorf("%s: %d numbers", name, n)
 			}
-			if v, _ := r.List("voices"); (len(v) == 2) != (c.typ == caps.Speech) {
+			if v, _ := r.List("voices"); (len(v) == 2) != (c.typ == caps.Speech || c.typ == caps.RealtimeVoice) {
 				t.Errorf("%s: voices %v", name, v)
 			}
 		}
@@ -100,6 +118,7 @@ func TestTypesByName(t *testing.T) {
 		"text-embedding-3-small": caps.Embedding, "BAAI/bge-m3": caps.Embedding, "nomic-embed-text": caps.Embedding, "voyage-4-large": "", "all-MiniLM-L6-v2": caps.Embedding, "intfloat/e5-large": caps.Embedding,
 		"rerank-v4.0-pro": caps.Rerank, "BAAI/bge-reranker-v2-m3": caps.Rerank, "whisper-large-v3-turbo": caps.Transcription, "gpt-transcribe": caps.Transcription, "voxtral-mini-transcribe": caps.Transcription,
 		"gpt-4o-mini-tts": caps.Speech, "hexgrad/Kokoro-82M": caps.Speech, "gpt-image-2.5-flare": caps.Image, "black-forest-labs/FLUX.2": caps.Image, "gemini-3-pro-image": caps.Image, "stable-diffusion-3.5": caps.Image,
+		"gpt-realtime-2.1": caps.RealtimeVoice, "grok-voice-latest": caps.RealtimeVoice, "LiquidAI/LFM3-Audio-2B": "", "Wan-AI/Wan2.2-T2V-A14B": caps.Video, "google/veo-3.1": caps.Video, "grok-imagine-video-1.5": caps.Video, "gemini-omni-1.2-flash": caps.Video, "unsloth/LTX-2.5": caps.Video,
 		"gpt-5.6": "", "claude-opus-5-6": "", "gemini-3-flash": "", "qwen3-0.6b": "", "attsim-7b": "",
 	} {
 		if got := TypeOf("custom", id); got != want {
@@ -148,6 +167,17 @@ func TestFactsOfOtherTypes(t *testing.T) {
 		{"openai", "gpt-4o-mini-tts", caps.Speech, "max_characters", 4096.0},
 		{"sdcpp", "sd", caps.Image, "price_image", 0.0},
 		{"custom", "x", caps.Image, "image_edits", nil},
+		{"openai", "gpt-realtime-2.1", caps.RealtimeVoice, "turn_detection", true},
+		{"openai", "gpt-realtime-2.1", caps.RealtimeVoice, "live_audio_formats", "pcm pcmu pcma"},
+		{"xai", "grok-voice-3.0", caps.RealtimeVoice, "price_minute", 0.08},
+		{"llamacpp", "lfm3-audio", caps.RealtimeVoice, "turn_detection", false},
+		{"llamacpp", "lfm3-audio", caps.RealtimeVoice, "price_minute", 0.0},
+		{"xai", "grok-imagine-video", caps.Video, "video_edits", true},
+		{"xai", "grok-imagine-video-1.5", caps.Video, "video_edits", false},
+		{"xai", "grok-imagine-video-1.5", caps.Video, "max_seconds", 15.0},
+		{"gemini", "gemini-omni-1.2-flash", caps.Video, "video_extensions", true},
+		{"sdcpp", "wan", caps.Video, "video_edits", false},
+		{"vllm", "wan", caps.Video, "video_extensions", false},
 	} {
 		s := Facts(d, c.kind, c.model, c.typ)
 		got := s[c.key].V
@@ -196,5 +226,31 @@ func TestRefusedIsNotAWrongKey(t *testing.T) {
 	}
 	if _, err := client("").Detect(t.Context(), srv.URL, "wrong"); err != errKey {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestVideoModelsOfOpenRouter(t *testing.T) {
+	base := answers(t, nil, map[string]string{"/api/v1/models": `{"data":[{"id":"a/chat"}]}`, "/api/v1/videos/models": `{"data":[{"id":"google/veo-3.1","name":"Veo 3.1","supported_durations":[4,6,8],"supported_sizes":["1280x720","720x1280"],"supported_frame_images":["first_frame"],"generate_audio":true,"supported_tasks":["generate","extend"],"pricing_skus":{"duration_seconds_with_audio":"0.40"}}]}`})
+	got, err := client("").Models(t.Context(), &store.Endpoint{ID: "e", Kind: "openrouter", BaseURL: base + "/api/v1", Auth: "none"}, "")
+	if err != nil || len(got) != 2 || got[1].ID != "google/veo-3.1" || got[1].Type != caps.Video {
+		t.Fatalf("%v %+v", err, got)
+	}
+	r := got[1].Reported
+	sizes, _ := r.List("video_sizes")
+	most, _ := r.Int("max_seconds")
+	image, _ := r.Bool("video_from_image")
+	edits, known := r.Bool("video_edits")
+	extends, _ := r.Bool("video_extensions")
+	price, _ := r.Num("price_second")
+	if len(sizes) != 2 || most != 8 || !image || edits || !known || !extends || price != 0.4 {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestAddressOfASocket(t *testing.T) {
+	for in, want := range map[string]string{"wss://api.example.com/v1/realtime?model=x": "https://api.example.com/v1", "ws://10.0.0.5:8080/v1/realtime": "http://10.0.0.5:8080/v1", "https://api.example.com/v1/videos/edits": "https://api.example.com/v1"} {
+		if got, err := normalise(in); err != nil || got != want {
+			t.Errorf("%s became %s, %v", in, got, err)
+		}
 	}
 }

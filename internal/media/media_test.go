@@ -547,6 +547,9 @@ func TestWhatIsLoggedOfAnUpload(t *testing.T) {
 
 func TestSamples(t *testing.T) {
 	for _, x := range caps.Types[1:] {
+		if !slices.Contains(caps.Relayed, caps.Service(x.APIs[0])) {
+			continue
+		}
 		r := Sample(x.ID, caps.Set{})
 		if r == nil || !x.ID.Offers(r.Service) {
 			t.Fatalf("%s has no sample", x.ID)
@@ -590,7 +593,7 @@ func FuzzRead(f *testing.F) {
 	f.Add(byte(4), []byte(`{"input":"a","voice":{"id":"x"}}`))
 	f.Add(byte(6), []byte(`{"prompt":"a","images":[{"image_url":"data:image/png;base64,AAAA"}]}`))
 	f.Fuzz(func(t *testing.T, s byte, body []byte) {
-		r, fail := Read(caps.Services[int(s)%len(caps.Services)], "application/json", body)
+		r, fail := Read(caps.Relayed[int(s)%len(caps.Relayed)], "application/json", body)
 		if fail != nil {
 			return
 		}

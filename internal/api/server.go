@@ -54,7 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/messages", s.model(dialect.Messages))
 	mux.HandleFunc("POST /v1/messages/count_tokens", s.countTokens)
 	mux.HandleFunc("POST /v1/completions", s.legacy)
-	for _, v := range caps.Services {
+	for _, v := range caps.Relayed {
 		mux.HandleFunc("POST "+v.Path(), s.other(v))
 	}
 	mux.HandleFunc("POST /v2/rerank", s.other(caps.Reranking)) // where Cohere's SDK looks for it
