@@ -81,16 +81,21 @@ func (e *Engine) Legacy(ctx context.Context, j *Job) (*upstream.Stream, string, 
 		if err != nil {
 			return nil, "", &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Message: "The request body is not valid JSON."}
 		}
-		clock := e.State.now()
+		c, clock := &candidate{e: ep, m: m}, e.State.now()
+		e.State.take(c)
 		s, fail := e.Client.Post(ctx, upstream.Call{Endpoint: ep, Format: dialect.Chat, Body: body, Header: j.Header}, "/completions")
-		switch {
-		case fail == nil:
+		if fail == nil {
+			s.Body = &counted{ReadCloser: s.Body, c: c, s: e.State}
 			return s, ep.Name, nil
+		}
+		c.cut = lost(fail.Class)
+		e.State.release(c)
+		switch {
 		case fail.Status == 404 || fail.Status == 405: // the path is missing, which says nothing about its other APIs
 		case !fail.Class.FailOver():
 			return nil, "", fail
 		default:
-			e.State.Fail(&candidate{e: ep, m: m}, fail, clock)
+			e.State.Fail(c, fail, clock)
 			last = fail
 		}
 	}

@@ -39,7 +39,14 @@ type health struct {
 
 	Alike map[string]likeness `json:"alike,omitzero"` // to the reference vectors with this ID
 
-	active  int
+	active int
+	trials int           // requests that test it
+	cut    []time.Time   // when requests were broken off that its server may still run
+	ended  []past        // the latest ends of requests
+	said   word          // about its load
+	asking chan struct{} // closes when the question about its load is over
+	mute   time.Time     // it isn't asked again before this
+
 	looked  time.Time // when its vectors were last compared, or that was tried
 	testing bool
 	told    bool // Claude Code has heard that this login was refused
@@ -298,6 +305,7 @@ func (s *State) Clear(endpointID string) {
 		if k == endpointID || len(k) > len(endpointID) && k[:len(endpointID)+1] == endpointID+" " {
 			h.recover()
 			h.Learned, h.Alike, h.looked = nil, nil, time.Time{}
+			h.said, h.mute = word{}, time.Time{}
 		}
 	}
 	maps.DeleteFunc(s.logins, func(k string, _ *health) bool { return strings.HasPrefix(k, endpointID+" ") })
@@ -386,8 +394,21 @@ func (s *State) learned(e *store.Endpoint, m *store.Member, f dialect.Format) []
 func (s *State) release(c *candidate) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.at(target(c.e, c.m)).active--
+	h := s.at(target(c.e, c.m))
+	cut := 0
+	if c.cut {
+		cut = 1
+	}
+	h.over(s.now(), cut)
+	h.active--
 	s.wake()
+}
+
+// take reserves a member that no other rule chose.
+func (s *State) take(c *candidate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.at(target(c.e, c.m)).active++
 }
 
 const maxPlaces = 50_000
@@ -415,6 +436,8 @@ type Status struct {
 	Until     *time.Time    `json:"until"`
 	ResetAt   *time.Time    `json:"reset_at"`
 	Active    int           `json:"active"`
+	Others    int           `json:"others"`        // requests on its server that this router didn't send
+	Loaded    *bool         `json:"loaded"`        // whether its model is in memory, if the server said so lately
 	Waiting   int           `json:"waiting"`       // requests in the queue that it could take
 	Warm      int           `json:"conversations"` // conversations whose cache is probably warm here
 	FirstMS   float64       `json:"first_token_ms"`
@@ -456,6 +479,9 @@ func (s *State) Statuses(cfg *store.Config) map[string]Status {
 			st := Status{State: "ready", Warm: warm[m.ID]}
 			if h := s.health[target(e, m)]; h != nil {
 				st.Active, st.FirstMS, st.PerSecond = h.active, h.FirstMS, h.PerSecond
+				if s.now().Sub(h.said.at) < shown {
+					st.Others, st.Loaded = h.said.others, h.said.Loaded
+				}
 				if h.Prompt > 0 {
 					st.CacheRate = h.Cached / h.Prompt
 				}

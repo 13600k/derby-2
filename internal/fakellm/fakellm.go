@@ -66,6 +66,7 @@ type Options struct {
 	Reasons string
 	Signs   bool   // it has Claude's rules for reasoning, in the Messages API
 	Llama   *Llama // when set, it also acts like a llama.cpp server with slots
+	Load    *Load  // when set, it says how busy it is
 	Others  Others // for the APIs beside those for language models
 	Voice   Voice  // for realtime sessions
 }
@@ -194,6 +195,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, obj{"ok": true})
 		return
+	case s.Load != nil && s.Load.serve(w, r):
+		return
 	case s.Llama != nil && (path == "/props" || strings.HasPrefix(path, "/slots") || r.Method == "GET" && path == "/v1/models"):
 		s.Llama.serve(s, w, r)
 		return
@@ -223,6 +226,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && strings.HasSuffix(path, "/models"):
 		reply(w, 200, obj{"object": "list", "data": []obj{{"id": "ok", "object": "model", "owned_by": "fakellm"}, {"id": "tool", "object": "model", "owned_by": "fakellm"}}})
+		return
+	case path == "/v1/completions" && s.Load != nil:
+		s.complete(w, r)
 		return
 	case strings.HasSuffix(path, "/messages/count_tokens"):
 		reply(w, 200, obj{"input_tokens": len(body) / 4})
@@ -287,13 +293,35 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.Llama != nil { // a request that was turned away never reaches a slot
-		cached = s.Llama.sit(in, tokens+7)
+		was, leave := s.Llama.sit(in, tokens+7)
+		cached = was
+		defer leave()
+	}
+	if s.Load != nil {
+		defer s.Load.begin(r)()
 	}
 	if stream, _ := in["stream"].(bool); !stream && format != gemini {
 		reply(w, 400, obj{"error": obj{"type": "invalid_request_error", "message": "the fake server only streams"}})
 		return
 	}
 	s.stream(w, r, format, mode, in, cached, tokens, release)
+}
+
+// complete answers a request of the old completions API, the second half once it
+// is released.
+func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	release := s.release
+	s.mu.Unlock()
+	defer s.Load.begin(r)()
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = io.WriteString(w, `data: {"choices":[{"text":"Hello "}]}`+"\n\n")
+	_ = http.NewResponseController(w).Flush()
+	select {
+	case <-release:
+		_, _ = io.WriteString(w, `data: {"choices":[{"text":"from `+s.Name+`"}]}`+"\n\ndata: [DONE]\n\n")
+	case <-r.Context().Done():
+	}
 }
 
 // prefixOf stands for a prompt cache entry: the instructions and first turn.

@@ -92,6 +92,9 @@ type Test struct {
 	Detail string `json:"detail"`
 }
 
+// AtOnce is how many requests a probe has under way.
+const AtOnce = 2
+
 // Probe tries each capability with a short real request. A capability that is
 // refused counts as missing. One that is accepted but not used proves nothing,
 // since small models often ignore instructions.
@@ -147,7 +150,7 @@ func (c *Client) Probe(ctx context.Context, e *store.Endpoint, mem *store.Member
 	}
 	out := make([]Test, len(tests))
 	verdict := make([]*bool, len(tests))
-	gate := make(chan struct{}, 2)
+	gate := make(chan struct{}, AtOnce)
 	var wg sync.WaitGroup
 	for i, t := range tests {
 		wg.Go(func() {

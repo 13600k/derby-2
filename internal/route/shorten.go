@@ -111,6 +111,9 @@ func (e *Engine) write(ctx context.Context, c *candidate, s *handoff.Short, w *w
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	t := c.m.Timers.OrDefault()
+	if c.slow {
+		t.FirstToken = max(patient, t.FirstToken)
+	}
 	ask := func(ctx context.Context, r *dialect.Request) (*dialect.Response, error) {
 		ctx, cancel := context.WithTimeout(ctx, seconds(t.FirstToken+t.Thinking))
 		defer cancel()

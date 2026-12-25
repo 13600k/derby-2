@@ -179,6 +179,21 @@ func TestMemberFailsWhileSummarising(t *testing.T) {
 	}
 }
 
+// Loading a model can take minutes, and then nothing is wrong.
+func TestSummaryByAServerThatLoads(t *testing.T) {
+	g := newSizes(t, dialect.Chat, dialect.Chat)
+	g.cfg.Endpoints[1].Kind = "llamacpp"
+	g.member(1).Timers = store.Timers{Connect: 5, FirstToken: 0.1, Thinking: 0.1, Gap: 5}
+	g.fakes[1].Load = &fakellm.Load{As: "llamacpp", Slots: 1}
+	g.fakes[1].Load.Unload()
+	g.fakes[1].Set("", fakellm.SlowFirst)
+	g.fakes[0].Set("", fakellm.Overloaded)
+	g.releases(1, 500*time.Millisecond)
+	if r := g.send(dialect.Chat, long(dialect.Chat, 30)); r.Result.Err != nil || r.by() != "b" || r.Info.Shortened == 0 {
+		t.Errorf("%v %+v", r.Result.Err, r.Attempts)
+	}
+}
+
 func TestAgentHearsSomethingMeanwhile(t *testing.T) {
 	g := newSizes(t, dialect.Messages, dialect.Messages)
 	g.e.KeepAlive = 30 * time.Millisecond

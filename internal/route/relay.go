@@ -695,6 +695,7 @@ func (e *Engine) Test(ctx context.Context, cfg *store.Config, m *store.LogicalMo
 		return &dialect.APIError{Class: dialect.NotFound, Status: 404, Message: "Its endpoint is gone."}
 	}
 	if m.Type == caps.Language {
+		defer e.State.trial(ctx, ep, mem, 1)()
 		return e.Client.Check(ctx, ep, mem)
 	}
 	set := mem.Caps()

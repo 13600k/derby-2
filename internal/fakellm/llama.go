@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Llama makes the fake server act like llama.cpp: it holds one conversation per
@@ -24,6 +25,7 @@ type Llama struct {
 type held struct {
 	prefix string
 	tokens int
+	busy   int // requests that run there
 }
 
 // Folder is storage that several servers share.
@@ -39,8 +41,19 @@ func (l *Llama) Restart() { l.mu.Lock(); l.slots = [2]held{}; l.mu.Unlock() }
 // server directly would.
 func (l *Llama) Intrude(slot, tokens int) {
 	l.mu.Lock()
-	l.slots[slot] = held{"someone else", tokens}
+	l.slots[slot] = held{prefix: "someone else", tokens: tokens}
 	l.mu.Unlock()
+}
+
+// Work has someone else's request run in a slot, until it is called again with
+// false.
+func (l *Llama) Work(slot int, on bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.slots[slot] = held{prefix: "someone else", tokens: 50}
+	if on {
+		l.slots[slot].busy = 1
+	}
 }
 
 // Did returns the saves and restores so far, and forgets them.
@@ -52,14 +65,18 @@ func (l *Llama) Did() string {
 	return out
 }
 
-func (l *Llama) sit(in obj, tokens int) (cached bool) {
+func (l *Llama) sit(in obj, tokens int) (cached bool, leave func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	n, _ := in["id_slot"].(float64)
 	at := &l.slots[int(n)%len(l.slots)]
 	cached = at.prefix == prefixOf(in)
-	*at = held{prefixOf(in), tokens}
-	return cached
+	*at = held{prefixOf(in), tokens, at.busy + 1}
+	return cached, func() {
+		l.mu.Lock()
+		at.busy = max(at.busy-1, 0)
+		l.mu.Unlock()
+	}
 }
 
 func (l *Llama) serve(s *Server, w http.ResponseWriter, r *http.Request) {
@@ -74,11 +91,16 @@ func (l *Llama) serve(s *Server, w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/slots":
 		out := []obj{}
 		for i, h := range l.slots {
-			out = append(out, obj{"id": i, "n_prompt_tokens": h.tokens})
+			out = append(out, obj{"id": i, "n_prompt_tokens": h.tokens, "is_processing": h.busy > 0})
 		}
 		reply(w, 200, out)
 	default:
 		n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/slots/"))
+		for l.slots[n].busy > 0 && r.Context().Err() == nil { // it waits for the slot
+			l.mu.Unlock()
+			time.Sleep(time.Millisecond)
+			l.mu.Lock()
+		}
 		var in struct{ Filename string }
 		_ = json.UnmarshalRead(r.Body, &in, json.MatchCaseInsensitiveNames(true))
 		action := r.URL.Query().Get("action")

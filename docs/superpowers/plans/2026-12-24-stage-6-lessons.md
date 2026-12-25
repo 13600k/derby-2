@@ -75,7 +75,7 @@
 
 **Produces:** `type Load struct{ Running, Waiting, Slots int; Counted, Full bool; Loaded *bool }`, `func (c *Client) Load(ctx, e, model string) (Load, error)`, `(s *State) rank(j, all, skip) []*candidate`, `(e *Engine) look(ctx, j, all, skip)`, `Status.Others`, `Status.Loaded`.
 
-- [ ] Tests with recorded or documented answers of each server; sleeping llama.cpp isn't woken; review focus 4 and 5; full servers passed over, used when alone; loaded first only within the leading own servers; longer first-token limit; other model types unaffected.
+- [x] Tests with recorded or documented answers of each server; sleeping llama.cpp isn't woken; review focus 4 and 5; full servers passed over, used when alone; loaded first only within the leading own servers; longer first-token limit; other model types unaffected.
 - [ ] The model page shows it.
 
 ### Task 8: Preview (`internal/route/decide.go`, `internal/admin/server.go`, `web/src/pages/decide.tsx`)

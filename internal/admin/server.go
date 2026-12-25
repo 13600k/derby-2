@@ -631,19 +631,11 @@ func (s *Server) test(_ http.ResponseWriter, r *http.Request) (any, error) {
 			if e.Auth == store.AgentLogin {
 				return obj{"works": false, "problem": "Only Claude Code can test this, because the router has no login of its own. Send something from Claude Code, and the result shows here.", "tests": []upstream.Test{}}, nil
 			}
-			var found caps.Set
-			var tests []upstream.Test
-			var fail *dialect.APIError
-			other := cfg.Models[i].Type != caps.Language
-			if other {
-				found, tests, fail = s.Agents.Engine.Probe(r.Context(), cfg, &cfg.Models[i], m)
-			} else {
-				found, tests, fail = s.Client.Probe(r.Context(), e, m)
-			}
+			found, tests, fail := s.Agents.Engine.Probe(r.Context(), cfg, &cfg.Models[i], m)
 			if fail != nil {
 				return obj{"works": false, "problem": fail.Message, "class": fail.Class, "tests": []upstream.Test{}}, nil
 			}
-			if other { // the vectors were just compared
+			if cfg.Models[i].Type != caps.Language { // the vectors were just compared
 				s.Agents.Engine.State.Recover(e.ID)
 			} else {
 				s.Agents.Engine.State.Clear(e.ID)

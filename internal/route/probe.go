@@ -12,10 +12,14 @@ import (
 	"github.com/13600k/derby-2/internal/upstream"
 )
 
-// Probe finds out by trying what a member of a model that is not a language
-// model can do. It makes one picture at most, because those cost the most.
+// Probe finds out by trying what a member can do. It makes one picture at most,
+// because those cost the most.
 func (e *Engine) Probe(ctx context.Context, cfg *store.Config, m *store.LogicalModel, mem *store.Member) (caps.Set, []upstream.Test, *dialect.APIError) {
 	ep := cfg.Endpoint(mem.EndpointID)
+	if m.Type == caps.Language {
+		defer e.State.trial(ctx, ep, mem, upstream.AtOnce)()
+		return e.Client.Probe(ctx, ep, mem)
+	}
 	e.State.forget(ep, mem)
 	if m.Type == caps.RealtimeVoice {
 		turns, fail := e.greet(ctx, &candidate{e: ep, m: mem, kind: upstream.KindOf(ep.Kind), caps: mem.Caps(), model: m})

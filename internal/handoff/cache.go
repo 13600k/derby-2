@@ -63,6 +63,19 @@ type slot struct {
 	talk string // the conversation it holds
 	busy int
 	used time.Time
+	runs time.Time // a request of the router's may run on until then, although it is over
+}
+
+// Seen is what a server said about its slots some time ago.
+type Seen struct {
+	Busy []int // those that ran a request, whoever sent it
+	Ago  time.Duration
+}
+
+// foreign reports whether someone else uses a slot. Then it holds nothing of the
+// router's any more.
+func (s *server) foreign(n int, seen Seen, now time.Time) bool {
+	return s.slots[n].busy == 0 && slices.Contains(seen.Busy, n) && now.Add(-seen.Ago).After(s.slots[n].runs)
 }
 
 type talk struct {
@@ -99,9 +112,10 @@ const (
 )
 
 // Sit chooses a slot for a conversation and brings its cache there if another
-// server or a saved copy has it. other returns an endpoint that may still
-// answer, or nil. Sit returns nil for servers outside a cache group.
-func (c *Cache) Sit(ctx context.Context, e *store.Endpoint, conversation string, other func(id string) *store.Endpoint) *Seat {
+// server or a saved copy has it. seen is what the server said about its slots.
+// other returns an endpoint that may still answer, or nil, and what that said.
+// Sit returns nil for servers outside a cache group.
+func (c *Cache) Sit(ctx context.Context, e *store.Endpoint, conversation string, seen Seen, other func(id string) (*store.Endpoint, Seen)) *Seat {
 	if e.CacheGroup == "" || e.Kind != "llamacpp" {
 		return nil
 	}
@@ -114,7 +128,7 @@ func (c *Cache) Sit(ctx context.Context, e *store.Endpoint, conversation string,
 
 	c.mu.Lock()
 	t := c.talk(conversation)
-	n, stays := srv.choose(e.ID, conversation, t)
+	n, stays := srv.choose(e.ID, conversation, t, func(n int) bool { return srv.foreign(n, seen, c.now()) })
 	was := srv.slots[n].talk
 	srv.slots[n].busy++
 	srv.slots[n].talk = conversation
@@ -136,8 +150,10 @@ func (c *Cache) Sit(ctx context.Context, e *store.Endpoint, conversation string,
 		} // the server was restarted and has forgotten everything
 	}
 	how := "restored"
-	if from != e.ID && c.fetch(ctx, other(from), srv, t, conversation) {
-		how = "moved"
+	if from != e.ID {
+		if old, seen := other(from); c.fetch(ctx, old, seen, srv, t, conversation) {
+			how = "moved"
+		}
 	}
 	c.mu.Lock()
 	f, tokens := t.copy, t.saved
@@ -163,7 +179,7 @@ func (c *Cache) Sit(ctx context.Context, e *store.Endpoint, conversation string,
 }
 
 // fetch makes the server a conversation comes from save it.
-func (c *Cache) fetch(ctx context.Context, old *store.Endpoint, to *server, t *talk, conversation string) bool {
+func (c *Cache) fetch(ctx context.Context, old *store.Endpoint, seen Seen, to *server, t *talk, conversation string) bool {
 	if old == nil || old.CacheGroup == "" || old.Kind != "llamacpp" {
 		return false
 	}
@@ -173,7 +189,7 @@ func (c *Cache) fetch(ctx context.Context, old *store.Endpoint, to *server, t *t
 	}
 	c.mu.Lock()
 	n := t.slot
-	ready := t.endpoint == old.ID && t.tokens >= c.Min && n < len(srv.slots) && srv.slots[n].talk == conversation && srv.slots[n].busy == 0
+	ready := t.endpoint == old.ID && t.tokens >= c.Min && n < len(srv.slots) && srv.slots[n].talk == conversation && srv.slots[n].busy == 0 && !srv.foreign(n, seen, c.now())
 	if ready {
 		srv.slots[n].busy++ // nobody else may take it meanwhile
 	}
@@ -219,8 +235,12 @@ func (c *Cache) save(ctx context.Context, e *store.Endpoint, srv *server, n int,
 func (c *Cache) leave(srv *server, n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	srv.slots[n].busy--
-	srv.slots[n].used = c.now()
+	at, now := &srv.slots[n], c.now()
+	at.busy--
+	at.used = now
+	if end := now.Add(100 * time.Millisecond); end.After(at.runs) {
+		at.runs = end
+	}
 }
 
 // Done gives the slot back. tokens is the length of the conversation with its
@@ -238,7 +258,7 @@ func (s *Seat) Done(end End, tokens int) {
 		at := &s.srv.slots[s.Slot]
 		switch {
 		case end != Refused:
-			at.talk = ""
+			at.talk, at.runs = "", c.now().Add(time.Minute) // llama.cpp finishes a batch before it stops
 		case at.busy == 1:
 			at.talk = s.was
 		}
@@ -315,12 +335,20 @@ func (c *Cache) Same(ctx context.Context, a, b *store.Endpoint) bool {
 }
 
 // choose returns the slot that holds the conversation, or else the one that is
-// missed least. It is called with the lock held.
-func (s *server) choose(id, conversation string, t *talk) (n int, stays bool) {
-	if t.endpoint == id && t.slot < len(s.slots) && s.slots[t.slot].talk == conversation {
+// missed least. foreign tells which ones others use. It is called with the lock
+// held.
+func (s *server) choose(id, conversation string, t *talk, foreign func(n int) bool) (n int, stays bool) {
+	if t.endpoint == id && t.slot < len(s.slots) && s.slots[t.slot].talk == conversation && !foreign(t.slot) {
 		return t.slot, true
 	}
-	better := func(a, b slot) bool {
+	better := func(i, j int) bool {
+		a, b := s.slots[i], s.slots[j]
+		if foreign(i) {
+			a.busy++
+		}
+		if foreign(j) {
+			b.busy++
+		}
 		if a.busy != b.busy {
 			return a.busy < b.busy
 		}
@@ -330,7 +358,7 @@ func (s *server) choose(id, conversation string, t *talk) (n int, stays bool) {
 		return a.used.Before(b.used)
 	}
 	for i := range s.slots {
-		if better(s.slots[i], s.slots[n]) {
+		if better(i, n) {
 			n = i
 		}
 	}

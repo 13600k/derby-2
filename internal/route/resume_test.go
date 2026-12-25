@@ -8,6 +8,7 @@ import (
 
 	"github.com/13600k/derby-2/internal/dialect"
 	"github.com/13600k/derby-2/internal/fakellm"
+	"github.com/13600k/derby-2/internal/store"
 )
 
 var numbers = func() string {
@@ -68,6 +69,9 @@ func TestCutReplyGoesOn(t *testing.T) {
 					t.Parallel()
 					g := newLlamas(t, server)
 					g.cfg.Endpoints[1].Formats = []dialect.Format{server, dialect.Chat}
+					for i := range g.fakes { // enough time for a busy computer
+						g.member(i).Timers = store.Timers{Connect: 5, FirstToken: 10, Thinking: 10, Gap: 0.6}
+					}
 					g.fakes[0].Set("", mode+"+long")
 					g.fakes[1].Set("", fakellm.Long)
 					body := turn(agent, "ann", 1)

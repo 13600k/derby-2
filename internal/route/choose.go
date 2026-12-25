@@ -35,6 +35,8 @@ type candidate struct {
 	cuts   int  // how often that happened
 	short  *handoff.Short
 	heir   bool // it finishes another member's reply
+	slow   bool // its first token may take a while: it is busy, or has to load the model
+	cut    bool // the router hung up on it, and it may not have noticed yet
 
 	silent bool // it would cut a conversation that is too long without a word
 }
@@ -179,6 +181,27 @@ func (j *Job) conversation() string { return j.Model.ID + " " + j.Identity.Key()
 func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	free := s.rank(j, all, skip)
+	if len(free) == 0 {
+		return nil
+	}
+	best, now := free[0], s.now()
+	best.slow = s.slow(best)
+	s.at(target(best.e, best.m)).active++
+	s.served(j)
+	if j.Media == nil && !j.Identity.Main() {
+		// Remember the start at once, so that subagents launched together meet.
+		key := j.Model.ID + " " + j.Identity.Prefix
+		if p, ok := s.starts[key]; !ok || !now.Before(p.Until) || p.Member == best.m.ID {
+			s.remember(s.starts, key, place{best.m.ID, now, now.Add(j.warmth(best))})
+		}
+	}
+	return best
+}
+
+// rank lists the members that are free now, the best first. It is called with
+// the lock held, and changes nothing.
+func (s *State) rank(j *Job, all []*candidate, skip map[string]bool) []*candidate {
 	now := s.now()
 	var free []*candidate
 	for _, c := range all {
@@ -203,7 +226,11 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		return ok && float64(j.chars)/per > float64(window)
 	}
 	load := func(c *candidate) float64 {
-		return float64(s.at(target(c.e, c.m)).active) / float64(max(c.m.Room(), 1))
+		h, others := s.at(target(c.e, c.m)), 0
+		if w := s.word(c); w != nil {
+			others = w.others
+		}
+		return float64(h.active+others) / float64(max(c.m.Room(), 1))
 	}
 	price := func(c *candidate) float64 { // agents read far more than they write
 		for _, k := range []string{"price_image", "price_second", "price_minute", "price_characters", "price_search"} {
@@ -218,34 +245,54 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		}
 		return in + out/5
 	}
-	slices.SortStableFunc(free, func(a, b *candidate) int {
-		if x, y := small(a), small(b); x != y {
-			if x {
-				return 1
-			}
-			return -1
+	// A member with a window that is too small can only refuse, and one that
+	// others have filled takes a while.
+	last := func(c *candidate) (n int) {
+		if small(c) {
+			n = 2
 		}
+		if s.filled(c) {
+			n++
+		}
+		return n
+	}
+	placed := func(a, b *candidate) int {
 		switch j.Model.Placement {
 		case store.ByLoad:
-			if d := cmp.Compare(load(a), load(b)); d != 0 {
-				return d
-			}
+			return cmp.Compare(load(a), load(b))
 		case store.Fastest: // unmeasured members go first, to be measured
-			if d := cmp.Compare(s.at(target(a.e, a.m)).FirstMS, s.at(target(b.e, b.m)).FirstMS); d != 0 {
-				return d
-			}
+			return cmp.Compare(s.at(target(a.e, a.m)).FirstMS, s.at(target(b.e, b.m)).FirstMS)
 		case store.Cheapest:
-			if d := cmp.Compare(price(a), price(b)); d != 0 {
-				return d
-			}
+			return cmp.Compare(price(a), price(b))
 		}
-		return cmp.Compare(a.index, b.index)
+		return 0
+	}
+	slices.SortStableFunc(free, func(a, b *candidate) int {
+		return cmp.Or(cmp.Compare(last(a), last(b)), placed(a, b), cmp.Compare(a.index, b.index))
+	})
+	class := last(free[0])
+
+	// A server that has the model in memory goes before one that has to load it.
+	// This is only between the user's own servers at the front: a provider that
+	// costs money never gets ahead of them.
+	top := free[0]
+	own := lead(free, func(c *candidate) bool {
+		return c.kind.Own && last(c) == class && (j.Model.Placement == store.InOrder || j.Model.Placement == store.Fastest || placed(top, c) == 0)
+	})
+	slices.SortStableFunc(free[:own], func(a, b *candidate) int {
+		switch x, y := s.unloaded(a), s.unloaded(b); {
+		case x == y:
+			return 0
+		case x:
+			return 1
+		}
+		return -1
 	})
 
-	best := free[0]
 	if j.Media == nil && j.Model.Stickiness != store.NotSticky {
+		cached := j.Model.Stickiness == store.WhileCached
 		p, known := s.places[j.conversation()]
-		if known && j.Model.Stickiness == store.WhileCached && !now.Before(p.Until) {
+		if known && cached && !now.Before(p.Until) {
 			known = false
 		}
 		if !known && !j.Identity.Main() { // a new subagent joins others like it
@@ -254,25 +301,19 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		}
 		if known {
 			group := j.group(p.Member)
-			at := slices.IndexFunc(free, func(c *candidate) bool { return c.m.ID == p.Member && !small(c) })
+			fits := func(c *candidate) bool { return class < 2 && last(c) == class }
+			at := slices.IndexFunc(free, func(c *candidate) bool {
+				return c.m.ID == p.Member && fits(c) && !(cached && s.unloaded(c)) // with the model, the cache is gone
+			})
 			if at < 0 && group != "" { // the next best is a server that can get at the cache
-				at = slices.IndexFunc(free, func(c *candidate) bool { return c.e.CacheGroup == group && !small(c) })
+				at = slices.IndexFunc(free, func(c *candidate) bool { return c.e.CacheGroup == group && fits(c) })
 			}
 			if at >= 0 {
-				best = free[at]
+				first(free, at)
 			}
 		}
 	}
-	s.at(target(best.e, best.m)).active++
-	s.served(j)
-	if j.Media == nil && !j.Identity.Main() {
-		// Remember the start at once, so that subagents launched together meet.
-		key := j.Model.ID + " " + j.Identity.Prefix
-		if p, ok := s.starts[key]; !ok || !now.Before(p.Until) || p.Member == best.m.ID {
-			s.remember(s.starts, key, place{best.m.ID, now, now.Add(j.warmth(best))})
-		}
-	}
-	return best
+	return free
 }
 
 // reads tells whose reasoning a member can use, beside its own: plain text that

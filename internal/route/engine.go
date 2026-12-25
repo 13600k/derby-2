@@ -203,6 +203,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 		}
 		c := heir
 		if heir = nil; c == nil {
+			e.look(ctx, j, all, not)
 			c = e.State.pick(j, all, not)
 		}
 		if c == nil {
@@ -245,6 +246,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 		if err == nil && !gone {
 			err, gone = e.try(ctx, j, c, w, began)
 		}
+		c.cut = gone || err != nil && lost(err.Class)
 		e.State.release(c)
 		if gone {
 			res.Gone = true
@@ -567,28 +569,26 @@ func (e *Engine) sit(ctx context.Context, j *Job, c *candidate, w *writer) (seat
 	if c.e.CacheGroup == "" {
 		return nil, false
 	}
-	other := func(id string) *store.Endpoint {
-		from := j.Config.Endpoint(id)
-		if from == nil {
-			return nil
+	other := func(id string) (from *store.Endpoint, seen handoff.Seen) {
+		if from = j.Config.Endpoint(id); from == nil {
+			return nil, seen
 		}
-		e.State.mu.Lock()
-		defer e.State.mu.Unlock()
 		for i := range j.Model.Members {
 			if m := &j.Model.Members[i]; m.EndpointID == id {
-				if h := e.State.resting(&candidate{e: from, m: m}); h != nil && lost(h.Class) {
-					return nil
+				if h := e.State.free(&candidate{e: from, m: m}); h != nil && lost(h.Class) {
+					return nil, seen
 				}
+				seen = e.State.seen(from, m)
 			}
 		}
-		return from
+		return from, seen
 	}
 	talk := j.conversation()
 	if c.short != nil { // it has a cache of its own
 		talk += " shortened"
 	}
 	done := make(chan *handoff.Seat, 1)
-	go func() { done <- e.Cache.Sit(ctx, c.e, talk, other) }()
+	go func() { done <- e.Cache.Sit(ctx, c.e, talk, e.State.seen(c.e, c.m), other) }()
 	alive := time.NewTicker(max(e.KeepAlive/3, time.Millisecond))
 	defer alive.Stop()
 	for {
@@ -722,7 +722,10 @@ func (x *exchange) limit(t store.Timers) time.Duration {
 	case !x.col.Done && x.first == 0:
 		quiet = t.FirstToken
 		if may && (x.heard || x.c.kind.Quiet) {
-			quiet = max(t.Thinking, t.FirstToken)
+			quiet = max(t.Thinking, quiet)
+		}
+		if x.c.slow {
+			quiet = max(patient, quiet)
 		}
 	case x.col.Done: // only closing words are missing
 		quiet = min(t.Gap, 10)
