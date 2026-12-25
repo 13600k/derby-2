@@ -29,11 +29,12 @@ type candidate struct {
 	model  *store.LogicalModel
 	why    string // why it can't be used at all
 
-	plain bool // send no earlier reasoning
-	tight bool // it found the conversation too long
-	cuts  int  // how often that happened
-	short *handoff.Short
-	heir  bool // it finishes another member's reply
+	plain  bool // send no earlier reasoning
+	forget bool // send none that only the router remembers
+	tight  bool // it found the conversation too long
+	cuts   int  // how often that happened
+	short  *handoff.Short
+	heir   bool // it finishes another member's reply
 
 	silent bool // it would cut a conversation that is too long without a word
 }
@@ -272,6 +273,15 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		}
 	}
 	return best
+}
+
+// reads tells whose reasoning a member can use, beside its own: plain text that
+// the same model wrote on another server.
+func (j *Job) reads(c *candidate) func(dialect.Origin) bool {
+	return func(from dialect.Origin) bool {
+		e := j.Config.Endpoint(from.Endpoint)
+		return e != nil && c.kind.Reasoning != "" && upstream.KindOf(e.Kind).Reasoning != "" && upstream.SameModel(from.Model, c.m.Model)
+	}
 }
 
 // group returns the cache group of a member's endpoint.

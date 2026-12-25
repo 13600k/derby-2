@@ -107,6 +107,13 @@ type Block struct {
 	Result   *ToolResult
 	Thinking *Thinking
 	Cache    *CacheHint
+
+	// Message is the place of the message that this is from in a Chat request,
+	// where several of them can make up one turn.
+	Message int
+	// Rest means that it goes on with the text block before it, because the
+	// text was split.
+	Rest bool
 }
 
 type Media struct {
@@ -143,9 +150,11 @@ type Thinking struct {
 	Text     string
 	Opaque   string
 	Redacted bool
-	// Chars is the size of sealed reasoning that the router put back, where it
-	// counts for the length of the conversation.
+	// Chars is the size of sealed reasoning that the router put into a Chat
+	// request, where it counts for the length of the conversation.
 	Chars int
+	// Sent means that the agent had sent the same reasoning by itself.
+	Sent bool
 }
 
 type CacheHint struct{ TTL string }

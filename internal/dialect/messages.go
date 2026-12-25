@@ -572,8 +572,8 @@ func encodeMsgBlocks(r *Request, o EncodeOptions, blocks []Block, lost *drops, h
 			w = obj{"type": "text", "text": b.Text}
 		case KindThinking:
 			text, token, redacted, ok := o.reasoning(r, Messages, b.Thinking)
-			if !ok || token == "" {
-				lost.add("earlier reasoning")
+			if !ok || token == "" && !o.reads(o.Origin) { // only servers that take plain reasoning can do without a signature
+				lost.reasoning(r, b.Thinking)
 				continue
 			}
 			if token == inText {

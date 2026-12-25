@@ -70,11 +70,12 @@ type State struct {
 	turns   map[string]time.Time // when a session last got a place, while anyone waits
 	logins  map[string]*health   // trouble of one login on a Claude plan; never saved
 	recent  map[string]string    // the login used last, by target
+	wary    map[string]int       // how often a member refused remembered reasoning, by conversation
 	now     func() time.Time
 }
 
 func NewState() *State {
-	return &State{health: map[string]*health{}, places: map[string]place{}, starts: map[string]place{}, queue: map[*Job]*waiter{}, turns: map[string]time.Time{}, logins: map[string]*health{}, recent: map[string]string{}, changed: make(chan struct{}), now: time.Now}
+	return &State{health: map[string]*health{}, places: map[string]place{}, starts: map[string]place{}, queue: map[*Job]*waiter{}, turns: map[string]time.Time{}, logins: map[string]*health{}, recent: map[string]string{}, wary: map[string]int{}, changed: make(chan struct{}), now: time.Now}
 }
 
 func target(e *store.Endpoint, m *store.Member) string { return e.ID + " " + m.Model }
@@ -351,6 +352,26 @@ func (s *State) Learn(e *store.Endpoint, m *store.Member, f dialect.Format, name
 		}
 	}
 	return fresh
+}
+
+// enough refusals of remembered reasoning, and a conversation goes on without it.
+// They may be about something that stays the same in it, such as a clock in its
+// instructions, which Claude's signatures don't allow.
+const enough = 2
+
+func (s *State) dislikes(j *Job, c *candidate) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.wary[j.conversation()+" "+c.m.ID] >= enough
+}
+
+func (s *State) disliked(j *Job, c *candidate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.wary) >= 10_000 {
+		clear(s.wary) // at worst, each is refused twice more
+	}
+	s.wary[j.conversation()+" "+c.m.ID]++
 }
 
 func (s *State) learned(e *store.Endpoint, m *store.Member, f dialect.Format) []string {

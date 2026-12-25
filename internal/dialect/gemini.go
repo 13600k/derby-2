@@ -205,7 +205,7 @@ func encodeGeminiParts(r *Request, o EncodeOptions, t Turn, lost *drops) ([]obj,
 			// when it belongs to text; the tokens of calls travel with the call.
 			_, token, _, ok := o.reasoning(r, Gemini, b.Thinking)
 			if !ok {
-				lost.add("earlier reasoning")
+				lost.reasoning(r, b.Thinking)
 			} else if token != "" {
 				parts = append(parts, obj{"text": "", "thoughtSignature": token})
 			}

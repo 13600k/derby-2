@@ -61,30 +61,78 @@ type EncodeOptions struct {
 	// providers whose tokens the agent's format has no place for.
 	CallSignature func(callID string) string
 	DropReasoning bool
+	// Reads reports whether the member can use the plain reasoning that another
+	// one wrote, and Field is where it takes that in the Chat API.
+	Reads func(Origin) bool
+	Field string
+	// Forget leaves out the reasoning that only the router remembers, so the
+	// member gets what the agent sent.
+	Forget bool
 }
 
 func (o EncodeOptions) accepts(s string) bool { return o.Accepts == nil || o.Accepts(s) }
 
 // reasoning returns the provider's own text and token for a thinking block, or
-// false when the member could not use it.
+// false when the member could not use it. Plain text that another member wrote
+// has no token.
 func (o EncodeOptions) reasoning(r *Request, target Format, t *Thinking) (text, token string, redacted, ok bool) {
-	if o.DropReasoning {
+	switch {
+	case o.DropReasoning || o.Forget && r.recalled(t):
 		return "", "", false, false
-	}
-	if Sealed(t.Opaque) {
+	case Sealed(t.Opaque):
 		if o.Sealer == nil {
 			return "", "", false, false
 		}
 		s, err := o.Sealer.Open(t.Opaque)
-		if err != nil || s.Origin != o.Origin {
+		if err != nil {
 			return "", "", false, false
 		}
-		return s.Text, s.Token, s.Redacted, true
+		if s.Origin != o.Origin {
+			if s.Text == "" || !o.reads(s.Origin) && !(t.Sent && target == Chat) {
+				return "", "", false, false
+			}
+			s = SealedReasoning{Text: s.Text}
+		}
+		text, token, redacted = s.Text, s.Token, s.Redacted
+	case r.Format == target:
+		text, token, redacted = t.Text, t.Opaque, t.Redacted
+	default:
+		return "", "", false, false
 	}
-	if r.Format == target {
-		return t.Text, t.Opaque, t.Redacted, true
+	if target == Chat && token != inContent && token != inText && !o.accepts("messages.reasoning") {
+		return "", "", false, false
 	}
-	return "", "", false, false
+	return text, token, redacted, true
+}
+
+func (o EncodeOptions) reads(from Origin) bool { return o.Reads != nil && o.Reads(from) }
+
+// recalled reports whether only the router knew of this reasoning. The Chat API
+// has no tokens, so an agent can't have sent one.
+func (r *Request) recalled(t *Thinking) bool {
+	return r.Format == Chat && Sealed(t.Opaque) && !t.Sent
+}
+
+// Recalled counts the replies that get their reasoning back from the router,
+// and the size of the reasoning that this member has no use for.
+func (o EncodeOptions) Recalled(r *Request) (replies, unused int) {
+	for _, t := range r.Turns {
+		used := false
+		for _, b := range t.Blocks {
+			if b.Kind != KindThinking || !r.recalled(b.Thinking) {
+				continue
+			}
+			if _, _, _, ok := o.reasoning(r, o.Origin.Format, b.Thinking); ok {
+				used = true
+			} else {
+				unused += b.Thinking.Chars
+			}
+		}
+		if used {
+			replies++
+		}
+	}
+	return replies, unused
 }
 
 // ReplyMeta describes the reply being written to the agent.
@@ -132,6 +180,14 @@ func (d *drops) add(name string) {
 		}
 	}
 	*d = append(*d, name)
+}
+
+// reasoning notes that the member can't use a piece of reasoning. An agent isn't
+// told of what only the router knew.
+func (d *drops) reasoning(r *Request, t *Thinking) {
+	if !r.recalled(t) {
+		d.add("earlier reasoning")
+	}
 }
 
 func badRequest(format string, a ...any) *APIError {

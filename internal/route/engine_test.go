@@ -29,6 +29,8 @@ type rig struct {
 	cfg   *store.Config
 	fakes []*fakellm.Server
 	index *session.Index
+
+	recall *session.Recall
 }
 
 var quick = store.Timers{Connect: 1, FirstToken: 0.15, Thinking: 0.4, Gap: 0.15}
@@ -51,6 +53,7 @@ func newRig(t *testing.T, formats ...dialect.Format) *rig {
 	}
 	g.cfg.Models = []store.LogicalModel{model}
 	g.e = NewEngine(upstream.NewClient("test", func(string) string { return "" }), upstream.NewFetcher(), dialect.NewSealer([32]byte{1}))
+	g.recall = session.NewRecall(g.e.Sealer)
 	return g
 }
 
@@ -115,7 +118,11 @@ func (g *rig) job(f dialect.Format, body string, h http.Header) *Job {
 	if h == nil {
 		h = http.Header{}
 	}
-	return &Job{ID: fmt.Sprint(time.Now().UnixNano()), Config: g.cfg, Model: g.model(), Format: f, Body: []byte(body), Request: r, Header: h, Identity: g.index.Identify(h, "key", r), Sink: newSink()}
+	j := &Job{ID: fmt.Sprint(time.Now().UnixNano()), Config: g.cfg, Model: g.model(), Format: f, Body: []byte(body), Request: r, Header: h, Identity: g.index.Identify(h, "key", r), Sink: newSink()}
+	if f == dialect.Chat {
+		j.Remember = g.recall.Restore("key", session.Before(r), r)
+	}
+	return j
 }
 
 func (g *rig) do(ctx context.Context, j *Job) reply {

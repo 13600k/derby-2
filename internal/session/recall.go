@@ -218,8 +218,8 @@ func (r *Recall) Restore(key string, trail Trail, req *dialect.Request) func(*di
 		found[i] = m
 	}
 	for i, m := range found {
-		// A provider that signs its reasoning may miss the oldest of it, but none
-		// in between.
+		// Claude takes a conversation without its oldest reasoning, but not one
+		// with a gap in between.
 		req.Turns[i].Blocks = m.weave(req.Turns[i].Blocks, i > gap, i > open)
 	}
 	last, known := trail[len(trail)-1], len(seen) > 0
@@ -240,9 +240,9 @@ func (m *memory) fits(blocks []dialect.Block) bool {
 
 // weave returns the reply's blocks with the reasoning between them.
 func (m *memory) weave(blocks []dialect.Block, signed, counts bool) []dialect.Block {
-	text, _, _ := split(blocks)
+	text, _, thought := split(blocks)
 	var out []dialect.Block
-	next, chars, calls := 0, 0, 0
+	next, chars, calls, message := 0, 0, 0, 0
 	put := func() {
 		for ; next < len(m.pieces); next++ {
 			p := m.pieces[next]
@@ -256,8 +256,8 @@ func (m *memory) weave(blocks []dialect.Block, signed, counts bool) []dialect.Bl
 			if !p.plain && !signed {
 				continue
 			}
-			th := &dialect.Thinking{Opaque: p.token}
-			if counts {
+			th := &dialect.Thinking{Opaque: p.token, Sent: thought != ""}
+			if counts || th.Sent {
 				th.Chars = p.chars
 			}
 			out = append(out, dialect.Block{Kind: dialect.KindThinking, Thinking: th})
@@ -265,6 +265,7 @@ func (m *memory) weave(blocks []dialect.Block, signed, counts bool) []dialect.Bl
 	}
 	put()
 	for _, b := range blocks {
+		message = b.Message
 		switch b.Kind {
 		case dialect.KindThinking:
 			continue // the agent's copy of the same
@@ -274,7 +275,7 @@ func (m *memory) weave(blocks []dialect.Block, signed, counts bool) []dialect.Bl
 			for next < len(m.pieces) && m.pieces[next].text > chars && m.pieces[next].text < chars+len(b.Text) && m.pieces[next].text < m.text {
 				first := b
 				first.Text, b.Text = b.Text[:m.pieces[next].text-chars], b.Text[m.pieces[next].text-chars:]
-				out, chars = append(out, first), chars+len(first.Text)
+				out, chars, b.Rest = append(out, first), chars+len(first.Text), true
 				put()
 			}
 			out, chars = append(out, b), chars+len(b.Text)
@@ -282,6 +283,12 @@ func (m *memory) weave(blocks []dialect.Block, signed, counts bool) []dialect.Bl
 			out = append(out, b)
 		}
 		put()
+	}
+	for i := len(out) - 1; i >= 0; i-- { // reasoning belongs to what follows it
+		if out[i].Kind == dialect.KindThinking {
+			out[i].Message = message
+		}
+		message = out[i].Message
 	}
 	return out
 }

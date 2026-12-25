@@ -2,6 +2,7 @@ package dialect
 
 import (
 	"encoding/json/jsontext"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -154,7 +155,7 @@ func (chatCodec) DecodeRequest(body []byte) (*Request, error) {
 		}
 	}
 
-	for _, m := range w.Messages {
+	for i, m := range w.Messages {
 		content, err := decodeChatContent(m.Content, &lost)
 		if err != nil {
 			return nil, err
@@ -191,6 +192,9 @@ func (chatCodec) DecodeRequest(body []byte) (*Request, error) {
 					args = ValidArgs(args)
 				}
 				blocks = append(blocks, Block{Kind: KindToolCall, Call: &ToolCall{ID: c.ID, Name: name, Args: args, Freeform: freeform}})
+			}
+			for k := range blocks {
+				blocks[k].Message = i
 			}
 			r.addTurn(Assistant, blocks...)
 		case "tool", "function":
@@ -348,13 +352,16 @@ func decodeChatContent(raw jsontext.Value, lost *drops) ([]Block, error) {
 }
 
 func joinText(blocks []Block) string {
-	var parts []string
+	var sb strings.Builder
 	for _, b := range blocks {
 		if (b.Kind == KindText || b.Kind == KindRefusal) && b.Text != "" {
-			parts = append(parts, b.Text)
+			if sb.Len() > 0 && !b.Rest {
+				sb.WriteString("\n\n")
+			}
+			sb.WriteString(b.Text)
 		}
 	}
-	return strings.Join(parts, "\n\n")
+	return sb.String()
 }
 
 func (chatCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []string, error) {
@@ -407,6 +414,15 @@ func (chatCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []string, e
 		return nil, nil, &Unsupported{"continuing an unfinished assistant message"}
 	}
 	body["messages"] = messages
+	for _, m := range messages {
+		if m["role"] == "assistant" && m["reasoning_content"] == nil && r.lacksReasoning(o) {
+			if m["reasoning_content"] = notKnown; !o.accepts("messages.notes") {
+				body["thinking"] = obj{"type": "disabled"}
+				lost.add(othersSteps)
+				break
+			}
+		}
+	}
 
 	if len(r.Tools) > 0 {
 		tools := make([]obj, 0, len(r.Tools))
@@ -491,10 +507,22 @@ func (chatCodec) EncodeRequest(r *Request, o EncodeOptions) ([]byte, []string, e
 	if r.Verbosity != "" {
 		setOrDrop(body, &lost, o, "verbosity", r.Verbosity)
 	}
-	if level, ok := openAIEffort(r, o, "reasoning_effort", &lost); ok {
+	if level, ok := openAIEffort(r, o, "reasoning_effort", &lost); ok && body["thinking"] == nil {
 		body["reasoning_effort"] = level
 	}
 	return marshal(body), lost, nil
+}
+
+// Some members want the reasoning of every step that led to a tool call. When
+// another model took a step, they get a note instead. If they refuse that too,
+// they have to answer without reasoning.
+const (
+	notKnown    = "(The reasoning behind this step is not available.)"
+	othersSteps = "reasoning (another model took earlier steps)"
+)
+
+func (r *Request) lacksReasoning(o EncodeOptions) bool {
+	return len(r.Tools) > 0 && !r.Reasoning.Off && !o.accepts("messages.no_reasoning")
 }
 
 // encodeOpenAICommon sets what Chat and Responses share.
@@ -549,28 +577,14 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 		return append(messages, obj{"role": "system", "content": joinText(t.Blocks)}), nil
 	case Assistant:
 		m := obj{"role": "assistant", "content": nil}
-		text, before := joinText(t.Blocks), ""
-		var calls, parts []obj
+		text := joinText(t.Blocks)
+		if text != "" {
+			m["content"] = text
+		}
+		maps.Copy(m, o.thoughts(r, t.Blocks, lost))
+		var calls []obj
 		for _, b := range t.Blocks {
-			switch b.Kind {
-			case KindThinking:
-				thought, token, _, ok := o.reasoning(r, Chat, b.Thinking)
-				details, own := tokenJSON(token, '[')
-				switch {
-				case ok && token == inContent:
-					parts = append(parts, thoughtPart(thought))
-				case ok && token == inText:
-					before += thinkSection(thought)
-				case !ok || !o.accepts("messages.reasoning"):
-					lost.add("earlier reasoning")
-				case own:
-					m["reasoning_details"] = details
-				case token == "reasoning":
-					m["reasoning"] = thought
-				default:
-					m["reasoning_content"] = thought
-				}
-			case KindToolCall:
+			if b.Kind == KindToolCall {
 				args := ValidArgs(b.Call.Args)
 				if b.Call.Freeform {
 					args = freeformArgs(b.Call.Args)
@@ -584,15 +598,6 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 		}
 		if text == "" && len(calls) == 0 {
 			return messages, nil // only reasoning was left
-		}
-		if text = before + text; text != "" {
-			m["content"] = text
-		}
-		if len(parts) > 0 {
-			if text != "" {
-				parts = append(parts, obj{"type": "text", "text": text})
-			}
-			m["content"] = parts
 		}
 		return append(messages, m), nil
 	}
@@ -673,6 +678,138 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 		}
 	}
 	return append(messages, obj{"role": "user", "content": parts}), nil
+}
+
+// thoughts returns the fields of an assistant message that hold its reasoning.
+// The content is one of them if some of it has to go there.
+func (o EncodeOptions) thoughts(r *Request, blocks []Block, lost *drops) obj {
+	out := obj{}
+	var parts []obj
+	var details reasoningDetail
+	inline, listed := "", false
+	add := func(field, text string) {
+		so, _ := out[field].(string)
+		out[field] = so + text
+	}
+	for _, b := range blocks {
+		if b.Kind == KindText && b.Text != "" {
+			parts = append(parts, obj{"type": "text", "text": b.Text})
+		}
+		if b.Kind != KindThinking {
+			continue
+		}
+		text, token, _, ok := o.reasoning(r, Chat, b.Thinking)
+		switch list, own := tokenJSON(token, '['); {
+		case !ok:
+			lost.reasoning(r, b.Thinking)
+		case token == inContent:
+			parts, listed = append(parts, thoughtPart(text)), true
+		case token == inText:
+			inline += thinkSection(text)
+		case own:
+			var items []jsontext.Value
+			_ = unmarshal(list, &items)
+			for _, item := range items {
+				details.add(item)
+			}
+			out["reasoning_details"] = jsontext.Value(details.token())
+		case token == "reasoning":
+			add(token, text)
+		case token == "" && o.Field != "":
+			add(o.Field, text)
+		default:
+			add("reasoning_content", text)
+		}
+	}
+	if listed {
+		out["content"] = parts
+	} else if inline != "" {
+		out["content"] = inline + joinText(blocks)
+	}
+	return out
+}
+
+// PutReasoning adds the reasoning that the router put into a request to the
+// body that the agent wrote, and leaves the rest of it as it is. It returns the
+// names of settings that had to go.
+func PutReasoning(body []byte, r *Request, o EncodeOptions) ([]byte, []string, error) {
+	back := map[int][]Block{} // by message
+	for _, t := range r.Turns {
+		for _, b := range t.Blocks {
+			if b.Kind == KindThinking && Sealed(b.Thinking.Opaque) {
+				back[b.Message] = []Block{}
+			}
+		}
+	}
+	strict := r.lacksReasoning(o)
+	if len(back) == 0 && !strict {
+		return body, nil, nil
+	}
+	for _, t := range r.Turns {
+		for _, b := range t.Blocks {
+			if l, ok := back[b.Message]; ok && t.Role == Assistant {
+				back[b.Message] = append(l, b)
+			}
+		}
+	}
+	var w struct {
+		Messages []jsontext.Value `json:"messages"`
+	}
+	if err := unmarshal(body, &w); err != nil {
+		return nil, nil, err
+	}
+	var lost drops
+	top, changed := map[string]any{}, false
+	for i, raw := range w.Messages {
+		if back[i] == nil && !strict {
+			continue
+		}
+		var m map[string]jsontext.Value
+		if err := unmarshal(raw, &m); err != nil {
+			return nil, nil, err
+		}
+		if string(m["role"]) != `"assistant"` {
+			continue
+		}
+		holds := func(k string, v any) bool { // the agent sent it itself
+			var s string
+			return k == "reasoning_details" && !isNull(m[k]) || m[k].Kind() == '"' && unmarshal(m[k], &s) == nil && s == v
+		}
+		set := o.thoughts(r, back[i], new(drops))
+		for k, v := range set {
+			if holds(k, v) {
+				delete(set, k)
+			}
+		}
+		if strict && set["reasoning_content"] == nil && (isNull(m["reasoning_content"]) || holds("reasoning_content", "")) {
+			if !o.accepts("messages.notes") {
+				top["thinking"] = obj{"type": "disabled"}
+				lost.add(othersSteps)
+			} else {
+				set["reasoning_content"] = notKnown
+			}
+		}
+		if len(set) == 0 {
+			continue
+		}
+		var err error
+		if w.Messages[i], err = EditTop(raw, set, nil); err != nil {
+			return nil, nil, err
+		}
+		changed = true
+	}
+	if changed {
+		top["messages"] = w.Messages
+	}
+	var drop []string
+	if top["thinking"] != nil {
+		drop = []string{"reasoning_effort", "reasoning"}
+	}
+	if len(top) == 0 {
+		return body, nil, nil
+	}
+	body, err := EditTop(body, top, drop)
+	return body, lost, err
 }
 
 type chatUsage struct {
@@ -826,11 +963,9 @@ func (d *chatDecoder) Decode(s SSE) ([]Event, error) {
 		}
 		out = d.text(out, KindThinking, thinking)
 		for _, item := range x.ReasoningDetails {
-			if d.open < 0 || d.kind != KindThinking {
-				if d.details.token() == "" || d.open < 0 {
-					d.details = reasoningDetail{}
-					out = d.begin(out, Block{Kind: KindThinking, Thinking: &Thinking{}})
-				}
+			if d.open < 0 || d.kind != KindThinking { // such as Gemini's token for a tool call
+				d.details = reasoningDetail{}
+				out = d.begin(out, Block{Kind: KindThinking, Thinking: &Thinking{}})
 			}
 			d.details.add(item)
 		}
@@ -928,6 +1063,9 @@ func (d *chatDecoder) toolCall(out []Event, tc chatCall) ([]Event, error) {
 	}
 	return out, nil
 }
+
+// Over reports whether the reply is whole, though its last lines are missing.
+func (d *chatDecoder) Over() bool { return d.stop != nil }
 
 func (d *chatDecoder) End() []Event {
 	if d.stop == nil || d.done {
@@ -1381,12 +1519,20 @@ func (chatCodec) StripReasoning(body []byte, keep func(string) bool) ([]byte, er
 	if err := unmarshal(body, &w); err != nil {
 		return nil, err
 	}
+	if keep("") {
+		return body, nil
+	}
+	found := false
 	for _, m := range w.Messages {
-		if !keep("") {
-			delete(m, "reasoning_details")
-			delete(m, "reasoning_content")
-			delete(m, "reasoning")
+		for _, k := range []string{"reasoning_details", "reasoning_content", "reasoning"} {
+			if _, ok := m[k]; ok {
+				delete(m, k)
+				found = true
+			}
 		}
+	}
+	if !found {
+		return body, nil
 	}
 	return EditTop(body, map[string]any{"messages": w.Messages}, nil)
 }

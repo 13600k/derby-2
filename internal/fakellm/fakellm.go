@@ -43,6 +43,7 @@ const (
 	Tool        = "tool"              // calls the first tool offered
 	Think       = "think"             // reasons, then answers
 	ThinkTool   = "think-tool"        // reasons, then calls the first tool offered
+	ThinkTwice  = "think-twice"       // reasons, answers, reasons again and calls the first tool offered
 	SilentThink = "silent-think"      // starts reasoning, then waits to be released
 	Long        = "long"              // many pieces of text, Delay apart
 )
@@ -60,8 +61,10 @@ type Options struct {
 	Bare bool // refusals have no "error" around them, like Mistral's
 	// Reasons says where it puts its reasoning: "reasoning" or, by default,
 	// "reasoning_content" in the Chat API, "content" for a list the way Mistral
-	// does it, "inline" for a <think> section at the start of the text.
+	// does it, "details" for signed pieces the way OpenRouter does it, "inline"
+	// for a <think> section at the start of the text.
 	Reasons string
+	Signs   bool   // it has Claude's rules for reasoning, in the Messages API
 	Llama   *Llama // when set, it also acts like a llama.cpp server with slots
 	Others  Others // for the APIs beside those for language models
 	Voice   Voice  // for realtime sessions
@@ -84,6 +87,7 @@ type Server struct {
 	retry    string
 	seen     []*Seen
 	prefixes map[string]bool
+	signed   map[string]bool // where it has written reasoning
 	release  chan struct{}
 	count    int    // requests until later becomes the mode
 	later    string // empty when nothing will change
@@ -148,7 +152,7 @@ func (s *Server) mode(model string) string {
 	name, _, _ := strings.Cut(model, ":")
 	switch name {
 	case RateLimit, Quota, Overloaded, Auth, Forbidden, Broken, NoModel, SlowFirst, Pings, Stall, Cut, CutEarly, ErrorFirst, ErrorMid, TooLong,
-		BadRequest, NoSampling, NoOld, Refuse, RefuseTool, Tool, Think, SilentThink, Long, Ignore, Fewer, Forget, Spoil, Late:
+		BadRequest, NoSampling, NoOld, Refuse, RefuseTool, Tool, Think, ThinkTool, ThinkTwice, SilentThink, Long, Ignore, Fewer, Forget, Spoil, Late:
 		return name
 	}
 	return OK
@@ -276,6 +280,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.fail(w, format, mode, retry, in, string(body)) || s.breaks(w, format, in) {
 		return
 	}
+	if s.Signs && format == messages {
+		if msg := s.signatures(in); msg != "" {
+			reply(w, 400, obj{"type": "error", "error": obj{"type": "invalid_request_error", "message": msg}})
+			return
+		}
+	}
 	if s.Llama != nil { // a request that was turned away never reaches a slot
 		cached = s.Llama.sit(in, tokens+7)
 	}
@@ -399,6 +409,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, format, mode str
 		steps = append([]step{{kind: "think", text: []string{"Let me ", "think."}}}, steps...)
 	case ThinkTool:
 		steps, stop = []step{{kind: "think", text: []string{"Let me ", "think."}}, call}, "tool"
+	case ThinkTwice:
+		again := step{kind: "think", text: []string{"Which ", "file?"}}
+		steps, stop = []step{{kind: "think", text: []string{"Let me ", "think."}}, steps[0], again, call}, "tool"
 	case Long:
 		steps[0].text = nil
 		for i := range 200 {
@@ -420,7 +433,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, format, mode str
 		}
 		steps = append([]step{inline}, steps[1:]...)
 	}
-	p := &printer{format: format, model: str(in["model"]), in: tokens - read, cached: read, reasons: s.Reasons}
+	p := &printer{format: format, model: str(in["model"]), in: tokens - read, cached: read, reasons: s.Reasons, sign: func([]any, string) string { return "sig-" + str(in["model"]) }}
+	if s.Signs {
+		p.sign = func(said []any, text string) string { return s.sign(in, said, text) }
+	}
 	events := p.all(steps, stop)
 	if with == "thought" {
 		p.half = slices.IndexFunc(events, func(e string) bool { return strings.Contains(e, "Hello ") }) + 1
@@ -521,6 +537,7 @@ type printer struct {
 	seq           int
 	half          int // the event after the first piece of output
 	reasons       string
+	sign          func(said []any, text string) string
 }
 
 func (p *printer) data(v any) string { return "data: " + string(js(v)) + "\n\n" }
@@ -578,15 +595,24 @@ func (p *printer) all(steps []step, stop string) []string {
 						add(chunk(obj{"content": []obj{{"type": "thinking", "thinking": []obj{{"type": "text", "text": t}}}}}, nil))
 					case "reasoning":
 						add(chunk(obj{"reasoning": t}, nil))
+					case "details":
+						add(chunk(obj{"reasoning": t, "reasoning_details": []obj{{"type": "reasoning.text", "text": t, "index": 0, "format": "anthropic-claude-v1"}}}, nil))
+						if i == len(s.text)-1 {
+							add(chunk(obj{"reasoning_details": []obj{{"type": "reasoning.text", "signature": "or-sig", "index": 0, "format": "anthropic-claude-v1"}}}, nil))
+						}
 					default:
 						add(chunk(obj{"reasoning_content": t}, nil))
 					}
 				case "tool":
 					c := obj{"index": 0, "function": obj{"arguments": t}}
+					delta := obj{"tool_calls": []obj{c}}
 					if i == 0 {
 						c["id"], c["type"], c["function"] = "call_fake", "function", obj{"name": s.name, "arguments": t}
+						if p.reasons == "details" { // what Gemini needs back with the call
+							delta["reasoning_details"] = []obj{{"type": "reasoning.encrypted", "data": "gem", "id": "call_fake", "index": 1, "format": "google-gemini-v1"}}
+						}
 					}
-					add(chunk(obj{"tool_calls": []obj{c}}, nil))
+					add(chunk(delta, nil))
 				}
 				mark()
 			}
@@ -599,6 +625,7 @@ func (p *printer) all(steps []step, stop string) []string {
 	case messages:
 		add(p.named("message_start", obj{"message": obj{"id": "msg_fake", "type": "message", "role": "assistant", "model": p.model, "content": []obj{}, "stop_reason": nil, "stop_sequence": nil,
 			"usage": obj{"input_tokens": p.in, "cache_read_input_tokens": p.cached, "cache_creation_input_tokens": 0, "output_tokens": 1}}}))
+		var said []any
 		for i, s := range steps {
 			block, kind, key := obj{"type": "text", "text": ""}, "text_delta", "text"
 			switch s.kind {
@@ -613,7 +640,9 @@ func (p *printer) all(steps []step, stop string) []string {
 				mark()
 			}
 			if s.kind == "think" {
-				add(p.named("content_block_delta", obj{"index": i, "delta": obj{"type": "signature_delta", "signature": "sig-" + p.model}}))
+				add(p.named("content_block_delta", obj{"index": i, "delta": obj{"type": "signature_delta", "signature": p.sign(said, strings.Join(s.text, ""))}}))
+			} else if s.kind == "text" {
+				said = append(said, obj{"type": "text", "text": strings.Join(s.text, "")})
 			}
 			add(p.named("content_block_stop", obj{"index": i}))
 		}

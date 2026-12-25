@@ -65,7 +65,9 @@ type Info struct {
 	Dropped  []string
 	// Shortened is how many turns were replaced by a summary.
 	Shortened int
-	Header    http.Header // what Anthropic said about a Claude plan
+	// Recalled is how many earlier replies got their reasoning back.
+	Recalled int
+	Header   http.Header // what Anthropic said about a Claude plan
 	// Type is the content type of a reply that is not a language model's.
 	Type string
 }
@@ -100,6 +102,10 @@ type Job struct {
 	Login    string
 	Query    string // of the request's address, for a Claude plan
 	Received []byte // the request as it came, if the router has changed Body
+
+	// Remember gets a complete reply before the agent can send it back, for
+	// agents that will leave out its reasoning.
+	Remember func(*dialect.Response)
 
 	chars    int
 	hour     bool // the agent asked for a one-hour cache
@@ -410,6 +416,8 @@ func (e *Engine) hold(ctx context.Context, w *writer, at time.Time, changed <-ch
 // try sends the request to one member. It repeats the call when the member
 // refuses an optional setting or old reasoning, which are left out then.
 func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began time.Time) (*dialect.APIError, bool) {
+	c.forget = c.forget || e.State.dislikes(j, c)
+	suspect := false // it refused a request, perhaps for the reasoning that the router put back
 	for again := 0; ; again++ {
 		start, clock := time.Now(), e.State.now()
 		p, err := e.prepare(ctx, j, c)
@@ -427,12 +435,17 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			}
 			return bad, false
 		}
-		w.info = Info{Member: c.name(), Attempts: len(w.res.Attempts) + 1, Dropped: p.dropped}
+		w.info = Info{Member: c.name(), Attempts: len(w.res.Attempts) + 1, Dropped: p.dropped, Recalled: p.recalled}
 		size := j.chars
 		if c.short != nil {
 			w.info.Shortened, size = c.short.Turns, dialect.Size(c.short.Apply(j.Request))
 		}
+		size -= p.unused
 		if long := e.overflows(j, c, size); long != nil {
+			if p.recalled > 0 {
+				c.forget = true
+				continue
+			}
 			return long, false
 		}
 		seat, left := e.sit(ctx, j, c, w)
@@ -493,12 +506,30 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 			if c.silent { // it may have counted only what it kept
 				size = 0
 			}
+			if suspect {
+				e.State.disliked(j, c)
+			}
 			w.res.Cost += cost(c.caps, used)
 			w.res.Estimated = c.heir
 			e.State.Succeed(c, Outcome{Started: clock, First: x.first, Total: time.Since(start), Usage: w.res.Reply.Usage, Chars: size})
 			return nil, false
 		}
 		x.partial()
+		retry := !w.committed && again <= 5
+		taught := upstream.Learn(c.format, fail, j.Request.Reasoning.Effort)
+		steps := slices.Contains(taught, upstream.NoReasoning) // it wants the reasoning of every step
+		switch {
+		case !retry:
+		case c.login == "" && e.State.Learn(c.e, c.m, c.format, taught):
+			continue
+		case steps && e.State.Learn(c.e, c.m, c.format, []string{upstream.NoNotes}):
+			continue
+		case steps:
+			fail.Code = unsupported // another member may have the steps that it misses
+		case p.recalled > 0 && blames(fail):
+			c.forget, suspect = true, true
+			continue
+		}
 		if fail.Class.FailOver() && e.State.Fail(c, fail, clock) {
 			w.res.Err = fail
 		}
@@ -511,18 +542,18 @@ func (e *Engine) try(ctx context.Context, j *Job, c *candidate, w *writer, began
 		if c.format != j.Format {
 			fail.Raw = nil // of no use to the agent
 		}
-		if w.committed || again > 5 {
-			return fail, false
-		}
-		if fail.Class == dialect.BadReasoning && !c.plain {
+		if retry && fail.Class == dialect.BadReasoning && !c.plain {
 			c.plain = true
-			continue
-		}
-		if c.login == "" && e.State.Learn(c.e, c.m, c.format, upstream.Learn(c.format, fail, j.Request.Reasoning.Effort)) {
 			continue
 		}
 		return fail, false
 	}
+}
+
+// blames reports whether a failure may be about reasoning that the router put
+// back. Servers have many words for that, and some only say that they failed.
+func blames(e *dialect.APIError) bool {
+	return e.Class == dialect.BadRequest || e.Class == dialect.BadReasoning || e.Class == dialect.TooLong || e.Class == dialect.Server && e.Status == 500
 }
 
 // lost reports whether a failure may mean that the server has crashed.
@@ -661,6 +692,7 @@ type exchange struct {
 	usage   dialect.Usage // of the second half, as its member counts it
 	before  *half         // the reply this one goes on with
 
+	told     bool // the reply was remembered
 	first    time.Duration
 	progress time.Time // when output last arrived
 	heard    bool      // anything arrived, even a keep-alive
@@ -897,6 +929,7 @@ func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIErro
 		for _, ev := range evs {
 			x.col.Add(ev)
 		}
+		x.remember()
 		if raw != nil {
 			if x.c.format == dialect.Chat {
 				ev := dialect.PlainContent(*raw)
@@ -925,6 +958,7 @@ func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIErro
 			}
 			out = append(out, x.enc.Encode(ev)...)
 		}
+		x.remember()
 	}
 	if !x.j.Request.Stream {
 		return fail, false
@@ -942,6 +976,31 @@ func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIErro
 		return nil, true
 	}
 	return fail, false
+}
+
+// remember hands on a reply as soon as it is whole, before the agent can send it
+// back.
+func (x *exchange) remember() {
+	over := x.col.Done
+	if d, ok := x.dec.(interface{ Over() bool }); ok {
+		over = over || d.Over()
+	}
+	if x.j.Remember == nil || x.told || !over || x.col.Err != nil {
+		return
+	}
+	x.told = true
+	r := *x.col.Finish()
+	if x.p.raw { // its tokens are the member's own
+		r.Blocks = slices.Clone(r.Blocks)
+		for i := range r.Blocks {
+			if th := r.Blocks[i].Thinking; th != nil {
+				own := *th
+				own.Opaque = x.e.Sealer.Seal(dialect.SealedReasoning{Origin: x.meta.Origin, Text: th.Text, Token: th.Opaque, Redacted: th.Redacted})
+				r.Blocks[i].Thinking = &own
+			}
+		}
+	}
+	x.j.Remember(&r)
 }
 
 // extra spots the usage report that the router asked for and the agent did not.

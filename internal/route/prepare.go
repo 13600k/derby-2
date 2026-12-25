@@ -21,6 +21,9 @@ type prepared struct {
 	body    []byte
 	raw     bool // the reply can be passed on byte for byte
 	dropped []string
+
+	recalled int // replies that got their reasoning back
+	unused   int // size of the reasoning that stayed behind
 }
 
 // Settings that shape the whole conversation. When a member refuses one, the
@@ -76,6 +79,7 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 		Model: c.m.Model, Sealer: e.Sealer, DropReasoning: c.plain,
 		Origin:        dialect.Origin{Format: c.format, Endpoint: c.e.ID, Model: c.m.Model},
 		CallSignature: e.signature,
+		Reads:         j.reads(c), Field: c.kind.Reasoning, Forget: c.forget,
 		Accepts: func(s string) bool {
 			if accepts(s) {
 				return true
@@ -96,6 +100,7 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 	if c.short != nil {
 		r = c.short.Apply(r)
 	}
+	recalled, unused := opts.Recalled(r)
 	if c.heir {
 		r = j.half.extend(r, opts.Origin, e.Sealer)
 	}
@@ -113,12 +118,13 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 		if c.heir && err == nil && c.e.Kind != "llamacpp" { // vLLM and SGLang have to be told; llama.cpp does it by itself
 			body, err = dialect.EditTop(body, map[string]any{"continue_final_message": true, "add_generation_prompt": false}, nil)
 		}
-		return &prepared{body: body, raw: c.format == j.Format && !renamed(refused), dropped: dropped}, err
+		return &prepared{body: body, raw: c.format == j.Format && !renamed(refused), dropped: dropped, recalled: recalled, unused: unused}, err
 	}
 
 	// Same format: change only what must change.
 	set, drop := map[string]any{"model": c.m.Model}, []string(nil)
-	var out prepared
+	out := prepared{recalled: recalled, unused: unused}
+	anew, lost := false, false // the messages are the router's own words, and lack some reasoning
 	if len(upstream.Rejects(c.e, c.m, c.format, e.State.learned(c.e, c.m, c.format))) > 0 {
 		own := *r
 		own.Needs = nil // the member speaks the agent's format and can judge these itself
@@ -127,8 +133,9 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 			return nil, err
 		}
 		if len(r.Needs) == 0 && slices.ContainsFunc(refused, func(s string) bool { return slices.Contains(structural, s) }) {
-			return &prepared{body: body, raw: !renamed(refused), dropped: dropped}, nil
+			return &prepared{body: body, raw: !renamed(refused), dropped: dropped, recalled: recalled, unused: unused}, nil
 		}
+		lost = slices.Contains(dropped, "earlier reasoning")
 		var given, made map[string]jsontext.Value
 		if err := errors.Join(json.Unmarshal(j.Body, &given, jsontext.AllowInvalidUTF8(true)), json.Unmarshal(body, &made, jsontext.AllowInvalidUTF8(true))); err != nil {
 			return nil, err
@@ -141,7 +148,11 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 					}
 				}
 				out.dropped = append(out.dropped, keys[0]+" (adjusted for this member)")
+				anew = true
 				continue
+			}
+			if strings.HasPrefix(s, "messages.") {
+				continue // see below
 			}
 			k := keyOf(c.format, s)
 			if _, ok := given[k]; !ok || slices.Contains(structural, s) {
@@ -177,14 +188,23 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 			return nil, err
 		}
 	}
-	if slices.Contains(refused, "messages.reasoning") {
+	if c.format == dialect.Chat && !accepts("messages.reasoning") {
 		if body, err = codec.StripReasoning(body, func(string) bool { return false }); err != nil {
 			return nil, err
 		}
-		out.dropped = append(out.dropped, "earlier reasoning")
+		if lost {
+			out.dropped = append(out.dropped, "earlier reasoning")
+		}
 	}
 	if body, err = e.ownReasoning(body, c); err != nil {
 		return nil, err
+	}
+	if c.format == dialect.Chat && !anew && !c.plain {
+		var gone []string
+		if body, gone, err = dialect.PutReasoning(body, r, opts); err != nil {
+			return nil, err
+		}
+		out.dropped = append(out.dropped, gone...)
 	}
 	slices.Sort(out.dropped)
 	out.body, out.raw, out.dropped = body, true, slices.Compact(out.dropped)

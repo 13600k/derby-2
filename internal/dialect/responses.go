@@ -495,8 +495,12 @@ func encodeRespTurn(r *Request, o EncodeOptions, t Turn, lost *drops) ([]any, er
 		case KindThinking:
 			flush()
 			text, token, _, ok := o.reasoning(r, Responses, b.Thinking)
+			if ok && token == "" && o.reads(o.Origin) { // servers differ in which of the two they read
+				out = append(out, obj{"type": "reasoning", "id": "rs_" + shortHash(text), "summary": []obj{{"type": "summary_text", "text": text}}, "content": []obj{{"type": "reasoning_text", "text": text}}})
+				continue
+			}
 			if !ok || token == "" {
-				lost.add("earlier reasoning")
+				lost.reasoning(r, b.Thinking)
 				continue
 			}
 			if token == inText {

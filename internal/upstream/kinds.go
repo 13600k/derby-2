@@ -36,7 +36,12 @@ type Kind struct {
 	FetchMedia bool `json:"-"`
 	// Quiet means it reasons without sending anything, so a long wait for the
 	// first token is normal.
-	Quiet    bool                        `json:"-"`
+	Quiet bool `json:"-"`
+	// Reasoning is where it takes reasoning that another server wrote, in the
+	// Chat API. It is empty for providers that sign or encrypt theirs, or that
+	// may not take any.
+	Reasoning string `json:"-"`
+
 	CacheTTL time.Duration               `json:"-"`
 	Rejects  map[dialect.Format][]string `json:"-"`
 }
@@ -64,7 +69,7 @@ var Kinds = []Kind{
 	{ID: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta", Formats: []dialect.Format{gemini}, Services: []caps.Service{caps.Embeddings, caps.Images, caps.Videos, caps.VideoEdits, caps.VideoExtensions}, Auth: "x-goog-api-key", Directory: "google", FetchMedia: true, CacheTTL: 5 * time.Minute},
 	{ID: "openrouter", Name: "OpenRouter", BaseURL: "https://openrouter.ai/api/v1", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Transcriptions, caps.Speaking, caps.Images, caps.Videos, caps.VideoEdits, caps.VideoExtensions}, Auth: "bearer", Directory: "openrouter", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
 	{ID: "xai", Name: "xAI", BaseURL: "https://api.x.ai/v1", Formats: []dialect.Format{responses, chat}, Services: []caps.Service{caps.Images, caps.ImageEdits, caps.Realtime, caps.Videos, caps.VideoEdits, caps.VideoExtensions}, Auth: "bearer", Directory: "xai", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
-	{ID: "deepseek", Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1", Formats: []dialect.Format{chat}, Auth: "bearer", Directory: "deepseek", CacheTTL: time.Hour},
+	{ID: "deepseek", Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1", Formats: []dialect.Format{chat}, Auth: "bearer", Directory: "deepseek", Reasoning: "reasoning_content", CacheTTL: time.Hour},
 	{ID: "mistral", Name: "Mistral", BaseURL: "https://api.mistral.ai/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Transcriptions}, Auth: "bearer", Directory: "mistral", CacheTTL: 5 * time.Minute, Rejects: map[dialect.Format][]string{chat: {"stream_options", "tool_ids", "messages.reasoning"}}},
 	{ID: "groq", Name: "Groq", BaseURL: "https://api.groq.com/openai/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Transcriptions, caps.Translations, caps.Speaking}, Auth: "bearer", Directory: "groq", CacheTTL: 5 * time.Minute},
 	{ID: "together", Name: "Together AI", BaseURL: "https://api.together.xyz/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images}, Auth: "bearer", Directory: "togetherai", CacheTTL: 5 * time.Minute},
@@ -73,14 +78,33 @@ var Kinds = []Kind{
 	{ID: "cohere", Name: "Cohere", BaseURL: "https://api.cohere.com/v2", Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "bearer", Directory: "cohere"},
 	{ID: "voyage", Name: "Voyage AI", BaseURL: "https://api.voyageai.com/v1", Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "bearer", Directory: "voyageai"},
 	{ID: "jina", Name: "Jina AI", BaseURL: "https://api.jina.ai/v1", Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "bearer", Directory: "jina"},
-	{ID: "vllm", Name: "vLLM", Formats: []dialect.Format{chat, responses, messages}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits, caps.Realtime, caps.Videos}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "sglang", Name: "SGLang", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "llamacpp", Name: "llama.cpp", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Speaking, caps.Realtime}, Auth: "none", Own: true, FetchMedia: true, CacheTTL: time.Hour, Rejects: llamaRejects},
-	{ID: "ollama", Name: "Ollama", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Loads: true, Cuts: []dialect.Format{chat, messages}, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
-	{ID: "lmstudio", Name: "LM Studio", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Loads: true, Cuts: []dialect.Format{chat, messages, responses}, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "vllm", Name: "vLLM", Formats: []dialect.Format{chat, responses, messages}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits, caps.Realtime, caps.Videos}, Auth: "none", Own: true, Reasoning: "reasoning", FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "sglang", Name: "SGLang", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking}, Auth: "none", Own: true, Reasoning: "reasoning_content", FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "llamacpp", Name: "llama.cpp", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Speaking, caps.Realtime}, Auth: "none", Own: true, Reasoning: "reasoning_content", FetchMedia: true, CacheTTL: time.Hour, Rejects: llamaRejects},
+	{ID: "ollama", Name: "Ollama", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Reasoning: "reasoning", Loads: true, Cuts: []dialect.Format{chat, messages}, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
+	{ID: "lmstudio", Name: "LM Studio", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings}, Auth: "none", Own: true, Reasoning: "reasoning_content", Loads: true, Cuts: []dialect.Format{chat, messages, responses}, FetchMedia: true, CacheTTL: time.Hour, Rejects: ownRejects},
 	{ID: "whispercpp", Name: "whisper.cpp", Services: []caps.Service{caps.Transcriptions, caps.Translations}, Auth: "none", Own: true, FetchMedia: true},
 	{ID: "sdcpp", Name: "stable-diffusion.cpp", Services: []caps.Service{caps.Images, caps.ImageEdits, caps.Videos}, Auth: "none", Own: true, FetchMedia: true},
 	{ID: "custom", Name: "Other, OpenAI-compatible", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images, caps.ImageEdits, caps.Realtime, caps.Videos, caps.VideoEdits, caps.VideoExtensions}, Auth: "bearer", FetchMedia: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
+}
+
+// What packing a model for some server adds to its name.
+var packing = regexp.MustCompile(`[-_.](i?q\d\w*|(nv|mx)?fp\d+|b?f\d+|u?int\d+|\d+bit|awq|gptq|gguf|mlx|ud|latest)$`)
+
+// SameModel reports whether two names mean the same model, such as
+// "Qwen/Qwen3-8B-AWQ" and "qwen3:8b-q4_K_M".
+func SameModel(a, b string) bool { return plainName(a) == plainName(b) }
+
+func plainName(s string) string {
+	s = strings.ToLower(s[strings.LastIndex(s, "/")+1:])
+	s = strings.ReplaceAll(s, ":", "-")
+	for {
+		short := packing.ReplaceAllString(s, "")
+		if short == s {
+			return s
+		}
+		s = short
+	}
 }
 
 // KindOf returns the preset, or the general one for an unknown ID.
@@ -154,7 +178,15 @@ var rules = []struct {
 	{"messages.system", regexp.MustCompile(`system message must be (at the beginning|the first)|unexpected message role|unexpected role 'system'`)},
 	{"messages.order", regexp.MustCompile(`roles must alternate|unexpected role 'user' after role 'tool'`)},
 	{"prefill", regexp.MustCompile(`expected last role user`)},
+	{NoReasoning, regexp.MustCompile(`reasoning_content.*(must be passed back|is missing)`)},
 }
+
+// NoReasoning is the rule of members that want the reasoning of every earlier
+// step. NoNotes is learned from those that don't take a note in its place.
+const (
+	NoReasoning = "messages.no_reasoning"
+	NoNotes     = "messages.notes"
+)
 
 // Learn reads a rejection and returns the settings to leave out next time, or
 // nothing when the request itself was at fault. sent is the request's own
