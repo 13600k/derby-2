@@ -144,6 +144,9 @@ func (s *Server) become(q url.Values) {
 	n := func(k string) int { v, _ := strconv.Atoi(q.Get(k)); return v }
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if q.Has("rule") {
+		s.Rule = map[string]Rule{"mistral": MistralRules, "system-first": SystemFirst(400), "alternate": Alternate}[q.Get("rule")]
+	}
 	if q.Has("as") {
 		s.Load = &Load{As: q.Get("as"), Model: q.Get("model"), Slots: n("slots")}
 	}

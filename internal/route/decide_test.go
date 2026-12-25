@@ -133,6 +133,10 @@ func TestPreview(t *testing.T) {
 		{"too small", chat2, func(g *rig) { g.override(0, "context_window", 4000) }, Question{Tokens: 10_000}, "first b order, next a small"},
 		{"large enough", chat2, func(g *rig) { g.override(0, "context_window", 20_000) }, Question{Tokens: 10_000}, "first a order, next b order"},
 		{"needs a summary", func(t *testing.T) *rig { return newSizes(t, dialect.Chat, dialect.Chat) }, nil, Question{Tokens: 10_000}, "first a order, next b small short"},
+		{"waits for the larger one", func(t *testing.T) *rig { return newSizes(t, dialect.Chat, dialect.Chat) }, func(g *rig) {
+			g.model().HoldSeconds = 30
+			down(g, 0, fakellm.Overloaded)
+		}, Question{Tokens: 10_000}, "resting a, small b, waits"},
 		{"needs no summary", func(t *testing.T) *rig { return newSizes(t, dialect.Chat, dialect.Chat) }, nil, Question{Tokens: 1000}, "first a order, next b order"},
 		{"at its limit", chat2, func(g *rig) {
 			g.member(0).MaxConcurrent = 1

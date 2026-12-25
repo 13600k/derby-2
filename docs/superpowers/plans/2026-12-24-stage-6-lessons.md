@@ -36,7 +36,7 @@
 - [x] Tests with the recorded answers of the real Ollama (window 4,096 while the maximum is 40,960; `num_ctx` of an old version; `/api/ps` as the last resort; unknown when nothing says so), documented answers of LM Studio (loaded and not loaded, old `/api/v0`), and llama.cpp's `reasoning_effort_levels`.
 - [x] A server that answers slowly or wrongly leaves the facts out and never hides the list. At most 8 questions at once.
 - [x] `fill` keeps the last known window while a server doesn't tell it.
-- [ ] The model page warns about a window below 16,384 on Ollama and LM Studio and names the setting.
+- [x] The model page warns about a window below 16,384 on Ollama and LM Studio and names the setting.
 
 ### Task 2: No silent cut (`internal/route/choose.go`, `shorten.go`)
 
@@ -69,21 +69,21 @@
 - [x] `fakellm`: strict DeepSeek, and a Claude that checks signatures and their order.
 - [x] Tests end to end for a Chat agent that drops reasoning: Claude, Responses, OpenRouter details, own servers in their own field, another server with the same model; an unknown reply in the middle; review focus 2; two refusals stop it; off in Settings; nothing in the log database or prompt log; nothing private reaches a member.
 - [x] DeepSeek: note, then thinking off, then the next member.
-- [ ] Traffic and Settings show it.
+- [x] Traffic and Settings show it.
 
 ### Task 7: Real load (`internal/upstream/load.go`, `internal/route/load.go`)
 
 **Produces:** `type Load struct{ Running, Waiting, Slots int; Counted, Full bool; Loaded *bool }`, `func (c *Client) Load(ctx, e, model string) (Load, error)`, `(s *State) rank(j, all, skip) []*candidate`, `(e *Engine) look(ctx, j, all, skip)`, `Status.Others`, `Status.Loaded`.
 
 - [x] Tests with recorded or documented answers of each server; sleeping llama.cpp isn't woken; review focus 4 and 5; full servers passed over, used when alone; loaded first only within the leading own servers; longer first-token limit; other model types unaffected.
-- [ ] The model page shows it.
+- [x] The model page shows it.
 
 ### Task 8: Preview (`internal/route/decide.go`, `internal/admin/server.go`, `web/src/pages/decide.tsx`)
 
 **Produces:** `POST /api/decide` → `{order: [{member, name, model, state, why, changes[]}]}`.
 
-- [ ] Tests: agrees with the real request in every case of `choose_test.go`; changes nothing in `State`; sends nothing to a model.
-- [ ] Page, reached from the model page; browser tests, phone size, light and dark, keyboard.
+- [x] Tests: agrees with the real request in every case of `choose_test.go`; changes nothing in `State`; sends nothing to a model.
+- [x] Page, reached from the model page; browser tests, phone size, light and dark, keyboard.
 
 ### Task 9: On hightide, and the end
 

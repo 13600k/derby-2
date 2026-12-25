@@ -44,6 +44,19 @@ export const services: Record<string, string> = {
 };
 export const apiName = (a: string) => formats[a] ?? services[a] ?? (a === 'completions' ? 'Completions' : a);
 
+/** What a member turned out to want of a conversation. Everything else it refuses is the name of a setting. */
+const rules: Record<string, string> = {
+  tool_ids: 'Tool call IDs need exactly nine letters or digits, so others are replaced.',
+  'tool_ids.plain': 'Tool call IDs may only be short and plain, so others are replaced.',
+  'messages.system': 'Instructions are only allowed at the start, so later ones become marked user messages.',
+  'messages.order': 'The user and the assistant have to take turns, so messages in a row are joined.',
+  'messages.reasoning': 'It takes no earlier reasoning, so that is left out.',
+  'messages.no_reasoning': 'It wants the reasoning of every earlier step. A short note stands in for what is missing.',
+  'messages.notes': 'It takes no note in place of missing reasoning, so thinking is turned off then.',
+};
+/** Sorts what a member doesn't accept into names of settings and rules in words. */
+export const adapted = (names: string[]) => ({ settings: names.filter((n) => !rules[n]), rules: names.flatMap((n) => rules[n] ?? []) });
+
 /** What a model that is not a language model worked on, in words. */
 export function work(r: Request): string {
   const u = r.detail.used ?? {};

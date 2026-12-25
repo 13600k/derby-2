@@ -9,6 +9,7 @@ import { Silks } from './silks';
 import { SignIn } from './pages/signin';
 import { Overview } from './pages/overview';
 import { ModelPage, Models } from './pages/models';
+import { Decide } from './pages/decide';
 import { EndpointPage, Endpoints } from './pages/endpoints';
 import { TrafficPage } from './pages/traffic';
 import { Guards } from './pages/guards';
@@ -45,7 +46,7 @@ function Route() {
   const id = decodeURIComponent(rest.join('/')), add = query.has('add');
   switch (page) {
     case '': return <Overview />;
-    case 'models': return id ? <ModelPage key={id} id={id} /> : <Models key={String(add)} add={add} />;
+    case 'models': return id && query.has('decide') ? <Decide key={id} id={id} /> : id ? <ModelPage key={id} id={id} /> : <Models key={String(add)} add={add} />;
     case 'endpoints': return id ? <EndpointPage key={id} id={id} /> : <Endpoints key={String(add)} add={add} />;
     case 'traffic': return <TrafficPage query={query} />;
     case 'guards': return <Guards />;

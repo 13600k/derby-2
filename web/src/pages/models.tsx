@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { call, enc, get, isPlan, known, labelOf, typeOf, typesFor, useAction, useChanges, type Endpoint, type Fact, type Field as CapField, type Film, type Found, type Member, type Model, type Test, type Type, type View } from '../api';
-import { ago, compact, count, formats, moment, ms, num, percent, show, sources } from '../format';
+import { adapted, ago, compact, count, formats, moment, ms, num, percent, show, sources } from '../format';
 import { RequestTable } from './traffic';
 import { A, Button, Check, Condition, Confirm, Copy, Dialog, Empty, Field, Icon, Input, NumberInput, Page, Problem, Runner, Runners, Select, ServedBy, go, useShared } from '../ui';
 import type { Request } from '../api';
@@ -138,7 +138,7 @@ export function ModelPage({ id }: { id: string }) {
       actions={<><Copy text={model.id} label="Copy name" /><Button onClick={() => setDialog('edit')}>Edit</Button></>}>
       <Problem>{error}</Problem>
       <section>
-        <div className="heading"><h2>Members</h2><Button kind="main" onClick={() => setDialog('member')}>Add member</Button></div>
+        <div className="heading"><h2>Members</h2>{model.members.length > 0 && <A to={`/models/${enc(id)}?decide`}>Who would answer?</A>}<Button kind="main" onClick={() => setDialog('member')}>Add member</Button></div>
         {!model.members.length ? <Empty title="Nobody serves this model yet"><p>Add a member so agents get an answer.</p></Empty> : (
           <div className="scroll"><table className="card">
             <thead><tr><th className="order">Order</th><th>Member</th><th>Condition</th><th className="r">Running</th>{talks ? <><th className="r wide">Conversations</th><th className="r wide">First token</th><th className="r wide">Tokens/s</th><th className="r wide">From cache</th></> : <><th className="r wide">{model.type === 'video' ? 'A video takes' : 'Answers in'}</th>{vectors && <th className="r">Alike</th>}</>}<th><span className="hidden">Actions</span></th></tr></thead>
@@ -150,7 +150,7 @@ export function ModelPage({ id }: { id: string }) {
                     <span className="nudge"><button type="button" disabled={busy || i === 0} onClick={() => swap(i, i - 1)} aria-label={`Move ${e?.name} up`}><Icon name="up" /></button><button type="button" disabled={busy || i === model.members.length - 1} onClick={() => swap(i, i + 1)} aria-label={`Move ${e?.name} down`}><Icon name="down" /></button></span></td>
                   <td><Runner endpoint={e} sub={<span className="mono">{m.model}</span>} dim={s?.state !== 'ready'} /></td>
                   <td className="state"><Condition s={s} /></td>
-                  <td className="r busy">{num(s?.active ?? 0)}{(m.max_concurrent || m.slots) > 0 && <span className="faint"> of {m.max_concurrent || m.slots}</span>}{!!s?.waiting && <span className="sub">{num(s.waiting)} waiting</span>}</td>
+                  <td className="r busy">{num(s?.active ?? 0)}{(m.max_concurrent || m.slots) > 0 && <span className="faint"> of {m.max_concurrent || m.slots}</span>}{!!s?.others && <span className="sub">{num(s.others)} from elsewhere</span>}{!!s?.waiting && <span className="sub">{num(s.waiting)} waiting</span>}</td>
                   {talks && <td className="r wide">{num(s?.conversations ?? 0)}</td>}
                   <td className="r wide">{s?.first_token_ms ? ms(s.first_token_ms) : <None />}</td>
                   {talks && <><td className="r wide">{s?.tokens_per_second ? num(Math.round(s.tokens_per_second)) : <None />}</td>
@@ -240,6 +240,7 @@ function Told({ model }: { model: Model }) {
       <p className="hint">Only what holds for every member is advertised{model.window === 'largest' && ', except for the context window'}. Untick a member to see what would change without it. Nothing is saved.</p>
       {untested.length > 0 && <p className="ask"><span>{busy ? 'Testing. Small servers can take a minute.' : model.type ? `${untested.map(name).join(', ')} ${untested.length === 1 ? 'has' : 'have'} not answered anything yet.${model.type === 'image' ? ' A test makes one picture each, which providers charge for.' : model.type === 'video' ? ' A test only checks the server and the key. It makes no video.' : ''}` : `Not known yet whether ${untested.map(name).join(', ')} can call tools or reason.`}</span>
         <Button busy={busy} onClick={() => run(() => Promise.all(untested.map((m) => call<{ works: boolean; problem?: string }>('POST', `/members/${m.id}/test`))).then((l) => { const bad = l.find((r) => !r.works); if (bad) throw new Error(bad.problem); }))}>{untested.length === 1 ? 'Test it' : 'Test them'}</Button></p>}
+      {model.members.map((m) => <SmallWindow key={m.id} member={m} />)}
       <Problem>{error}</Problem>
       <div className="scroll"><table className="caps">
         <thead><tr><th scope="col">Capability</th><th scope="col" className={leave.length ? 'told trial' : 'told'}>{leave.length ? 'Would advertise' : 'Advertised'}</th>
@@ -266,6 +267,25 @@ function Told({ model }: { model: Model }) {
       </table></div>
       <p className="hint key"><Icon name="limit" /> This member sets the limit.</p>
     </section>
+  );
+}
+
+/** Where to raise the context window of programs that set it low by themselves. */
+const raise: Record<string, string> = {
+  ollama: 'Raise OLLAMA_CONTEXT_LENGTH there and restart Ollama. If the model has num_ctx in its Modelfile, change that instead.',
+  lmstudio: 'Raise the context length in the model’s load settings there and load it again.',
+};
+const roomy = 16_384;
+
+/** Says so when a server gives a model less room than most agents need. */
+function SmallWindow({ member }: { member: Member }) {
+  const { state } = useShared();
+  const { busy, error, run } = useAction();
+  const e = state.endpoints.find((x) => x.id === member.endpoint_id), window = member.reported?.context_window?.v;
+  if (!e || !raise[e.kind] || typeof window !== 'number' || window >= roomy) return null;
+  return (
+    <div className="ask"><span className="note"><Icon name="limit" /><span>{e.name} gives this model room for only {num(window)} tokens, which most agents fill quickly. {raise[e.kind]}</span></span>
+      <Button busy={busy} onClick={() => run(() => call('POST', `/endpoints/${e.id}/refresh`))}>Check again</Button><Problem>{error}</Problem></div>
   );
 }
 
@@ -336,7 +356,7 @@ function MemberSettings({ model, member, onClose }: { model: Model; member: Memb
   useEffect(() => { setM((x) => ({ ...x, catalog: member.catalog, reported: member.reported, tested: member.tested, rejects: member.rejects })); }, [member]);
   const set = (c: Partial<Member>) => setM({ ...m, ...c });
   const put = async (members: Member[]) => { if (await run(() => call('PUT', `/models/${enc(model.id)}`, { ...model, members }))) { void qc.invalidateQueries({ queryKey: ['preview'] }); onClose(); } };
-  const below = { ...m.catalog, ...m.reported, ...m.tested };
+  const below = { ...m.catalog, ...m.reported, ...m.tested }, { settings, rules } = adapted([...new Set([...m.rejects, ...(s?.learned ?? [])])]);
   const info = typeOf(state, model.type), usual = state.timers[model.type || 'language']!;
   const video = model.type === 'video', spoken = model.type === 'realtime';
   const timer = (k: keyof Member['timers'], label: string, hint: string) => <NumberInput label={`${label}, seconds`} value={m.timers[k]} onChange={(v) => set({ timers: { ...m.timers, [k]: v } })} placeholder={String(usual[k])} hint={hint} />;
@@ -347,7 +367,8 @@ function MemberSettings({ model, member, onClose }: { model: Model; member: Memb
           {isPlan(e) ? <span className="hint">Only Claude Code can test a plan. Send something from it, and the result shows here.</span> : <Button busy={test.busy} onClick={async () => setResult(await test.run(() => call('POST', `/members/${member.id}/test`)))}>{test.busy ? 'Testing, up to a minute' : 'Test it now'}</Button>}</div>
         <Problem>{test.error || (result && !result.works && result.problem)}</Problem>
         {result?.works && <ul className="tests" aria-label="Test results">{result.tests.map((t) => <li key={t.name} className={t.result}><Icon name={t.result === 'yes' ? 'check' : t.result === 'no' ? 'stop' : 'look'} /><span>{t.name}: {testNames[t.result]}{t.detail && <span className="sub">{t.detail}</span>}</span></li>)}</ul>}
-        {(m.rejects.length > 0 || (s?.learned.length ?? 0) > 0) && <p className="hint">Settings it does not accept, which the router leaves out: <span className="mono">{[...new Set([...m.rejects, ...(s?.learned ?? [])])].join(', ')}</span></p>}
+        {settings.length > 0 && <p className="hint">Settings it does not accept, which the router leaves out: <span className="mono">{settings.join(', ')}</span></p>}
+        {rules.length > 0 && <div className="hint"><p>How the router adapts conversations to it:</p><ul className="points">{rules.map((r) => <li key={r}>{r}</li>)}</ul></div>}
 
         <Check label="Use this member" checked={m.enabled} onChange={(v) => set({ enabled: v })} hint="Untick it to stop sending requests here. Running replies finish." />
         <div className="grid">

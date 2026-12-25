@@ -21,6 +21,8 @@ async function up(url: string) {
 export type Rig = {
   admin: string; agents: string; code: string; fakes: string[];
   mode(fake: number, model: string, mode: string, retry?: string): Promise<unknown>;
+  /** Makes a fake a program that says how busy it is, changes what it says, or gives it a strict rule. */
+  become(fake: number, what: { as?: string; model?: string; slots?: number; window?: number; running?: number; waiting?: number; unload?: number; rule?: string }): Promise<unknown>;
   ask(key: string, body: object, headers?: Record<string, string>): Promise<Response>;
   api<T = Record<string, never>>(method: string, path: string, body?: unknown): Promise<T>;
 };
@@ -48,6 +50,7 @@ async function start(): Promise<[Rig, () => void]> {
   const rig: Rig = {
     admin, agents, fakes, code: /code=([A-Z0-9-]+)/.exec(log)![1]!,
     mode: (i, model, mode, retry) => fetch(`${fakes[i]}/_control?model=${model}&mode=${encodeURIComponent(mode)}${retry === undefined ? '' : `&retry_after=${retry}`}`),
+    become: (i, what) => fetch(`${fakes[i]}/_control?${new URLSearchParams(Object.entries(what).map(([k, v]) => [k, String(v)]))}`),
     ask: async (key, body, headers = {}) => { const r = await fetch(`${agents}/v1/messages`, { method: 'POST', headers: { 'x-api-key': key, 'content-type': 'application/json', ...headers }, body: JSON.stringify({ max_tokens: 200, ...body }) }); await r.text(); return r; },
     api: async (method, path, body) => {
       const r = await fetch(`${admin}/api${path}`, { method, headers: { 'content-type': 'application/json', cookie }, body: body === undefined ? undefined : JSON.stringify(body) });

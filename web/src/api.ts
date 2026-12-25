@@ -36,11 +36,11 @@ export type Key = {
 };
 export type Settings = {
   public_url: string; allowed_hosts: string[]; store_replies: boolean; reply_days: number; log_days: number;
-  fetch_directory: boolean; otlp_endpoint: string; metrics_public: boolean; cache_gb: number;
+  fetch_directory: boolean; otlp_endpoint: string; metrics_public: boolean; cache_gb: number; forget_reasoning: boolean;
 };
 export type Status = {
   state: 'ready' | 'resting' | 'testing' | 'different' | 'off'; class: string; message: string; since: string | null;
-  until: string | null; reset_at: string | null; active: number; waiting: number; conversations: number; first_token_ms: number;
+  until: string | null; reset_at: string | null; active: number; others: number; loaded: boolean | null; waiting: number; conversations: number; first_token_ms: number;
   tokens_per_second: number; cache_hit_rate: number; success_rate: number; measured: boolean; learned: string[]; alike: number | null;
 };
 export type Field = {
@@ -69,7 +69,7 @@ export type Request = {
   client: string; member: string; status: number; class: string; stop: string; duration_ms: number; first_token_ms: number;
   input: number; cache_read: number; cache_write: number; output: number; reasoning: number; cost: number; tries: number;
   flags: string[];
-  detail: { attempts: Attempt[]; dropped: string[]; message: string; waited_ms: number; loop: { kind: string; tool: string; count: number } | null; used?: Used };
+  detail: { attempts: Attempt[]; dropped: string[]; recalled: number; message: string; waited_ms: number; loop: { kind: string; tool: string; count: number } | null; used?: Used };
 };
 /** A video that is being made. */
 export type Film = { id: string; at: string; model: string; member: string; key_id: string; state: string; progress: number; seconds: number };

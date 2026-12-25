@@ -101,6 +101,7 @@ function Detail({ id, onClose }: { id: string; onClose: () => void }) {
             {(!work(r) && r.stop !== 'running' || r.output > 0) && <div><dt>Tokens out</dt><dd>{about(r)}{num(r.output)}{r.reasoning > 0 && `, ${num(r.reasoning)} of them reasoning`}</dd></div>}
             {r.stop !== 'running' && <div><dt>Cost</dt><dd><Cost cost={r.cost} members={r.member ? [r.member] : []} /></dd></div>}
             <div><dt>{r.stop === 'running' ? 'Took to begin' : 'Took'}</dt><dd>{ms(r.duration_ms) || 'under 1 ms'}{r.detail.waited_ms > 0 && `, of which ${ms(r.detail.waited_ms)} waiting for a member`}</dd></div>
+            {r.detail.recalled > 0 && <div><dt>Reasoning put back</dt><dd>In {count(r.detail.recalled, 'earlier answer')}</dd></div>}
             {r.detail.dropped.length > 0 && <div><dt>Settings left out</dt><dd className="mono">{r.detail.dropped.join(', ')}</dd></div>}
             {r.detail.loop && <div><dt>Loop</dt><dd>{r.detail.loop.kind === 'repeat' ? `${r.detail.loop.tool} gave the same result ${r.detail.loop.count} times` : `The same few calls came round ${r.detail.loop.count} times`} ({loops[state.keys.find((k) => k.id === r.key_id)?.loop ?? 'flag']})</dd></div>}
             <div><dt>Request ID</dt><dd className="mono">{r.id}</dd></div>

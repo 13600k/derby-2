@@ -33,7 +33,8 @@ type Place struct {
 	Model  string `json:"model"`
 	// State is "first" for the member that would get the request, and "next" for
 	// those that would get it if the ones before fail. The rest are full,
-	// resting, lacking, different or off.
+	// resting, lacking, different, off, or too small while a larger one is
+	// awaited.
 	State   string         `json:"state"`
 	Why     string         `json:"why"` // the rule that gives it its place, or what it lacks
 	API     dialect.Format `json:"api"`
@@ -62,7 +63,7 @@ func (e *Engine) Decide(ctx context.Context, j *Job, tokens int) *Choice {
 		top = j.advertised()
 	}
 
-	skip, whole := map[string]bool{}, top > 0
+	skip, whole, small := map[string]bool{}, top > 0, map[string]bool{}
 	add := func(c *candidate, why string) {
 		p := Place{Member: c.m.ID, State: "next", Why: why, API: c.format, Changes: []string{}, Short: e.tight(j, c, top)}
 		if len(out.Order) == 0 {
@@ -97,7 +98,7 @@ func (e *Engine) Decide(ctx context.Context, j *Job, tokens int) *Choice {
 			break
 		}
 		if wait {
-			out.Until = when(at)
+			out.Until, small = when(at), not
 		} else if c := e.State.insist(all, skip); c != nil {
 			add(c, "plan")
 		} else if len(all) == 0 && (len(apart) == 0 || j.Media == nil) {
@@ -122,6 +123,8 @@ func (e *Engine) Decide(ctx context.Context, j *Job, tokens int) *Choice {
 			p.State = "lacking"
 		case st != "ready":
 			p.State = "resting"
+		case small[m.ID]:
+			p.State = "small"
 		}
 		out.Order = append(out.Order, p)
 	}

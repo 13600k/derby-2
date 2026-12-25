@@ -85,8 +85,9 @@ export const Icon = ({ name, label }: { name: keyof typeof shapes; label?: strin
 
 /* Controls */
 
-export function Button({ kind = 'plain', busy, children, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { 'data-first'?: boolean;  kind?: 'main' | 'plain' | 'quiet' | 'danger'; busy?: boolean }) {
-  return <button type="button" {...rest} className={`button ${kind} ${rest.className ?? ''}`} disabled={rest.disabled || busy} aria-busy={busy || undefined}>{children}</button>;
+/** While it is busy, it does nothing but keeps the keyboard's focus, which a disabled button would lose. */
+export function Button({ kind = 'plain', busy, children, onClick, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { 'data-first'?: boolean;  kind?: 'main' | 'plain' | 'quiet' | 'danger'; busy?: boolean }) {
+  return <button type="button" {...rest} className={`button ${kind} ${rest.className ?? ''}`} onClick={(e) => (busy ? e.preventDefault() : onClick?.(e))} aria-disabled={busy || undefined} aria-busy={busy || undefined}>{children}</button>;
 }
 
 export function Field({ label, hint, children, wide }: { label: string; hint?: ReactNode; children: (id: string, hintId?: string) => ReactNode; wide?: boolean }) {
@@ -205,7 +206,7 @@ export function ServedBy({ member }: { member: string }) {
 export function Condition({ s, detail }: { s?: Status; detail?: boolean }) {
   const now = useNow(!!s?.until);
   if (!s) return <span className="faint">Unknown</span>;
-  if (s.state === 'ready') return <span>Ready</span>;
+  if (s.state === 'ready') return <span>Ready{s.loaded === false && <span className="sub">Not loaded</span>}</span>;
   const back = s.state === 'resting' && s.until;
   return (
     <span className={`condition ${s.state} ${s.state === 'different' || s.class === 'auth' || s.class === 'quota' ? 'bad' : ''}`}>
