@@ -94,7 +94,7 @@ func (m *member) Send(_ context.Context, raw []byte) error {
 	case "conversation.item.create":
 		it, _ := ev["item"].(obj)
 		it = merge(obj{}, it)
-		if m.llama && it["role"] != "user" {
+		if m.llama && it["role"] != "user" && it["type"] != "function_call_output" {
 			bad("conversation.item.create: only user messages and function call outputs are supported", "")
 			return nil
 		}
@@ -106,6 +106,10 @@ func (m *member) Send(_ context.Context, raw []byte) error {
 		}
 		m.say(obj{"type": "conversation.item.added", "previous_item_id": nil, "item": it})
 		m.say(obj{"type": "conversation.item.done", "previous_item_id": nil, "item": it})
+	case "response.create":
+		if m.llama && !slices.Contains(m.kinds(), "conversation.item.create") && !slices.Contains(m.kinds(), "input_audio_buffer.commit") {
+			bad("response.create: commit audio or create a message first", "")
+		}
 	case "input_audio_buffer.commit":
 		id := fmt.Sprintf("item_m%d", m.n)
 		m.say(obj{"type": "input_audio_buffer.committed", "previous_item_id": nil, "item_id": id})
@@ -576,8 +580,92 @@ func TestRestoreIntoInstructions(t *testing.T) {
 	}
 	d := newMember(t, true)
 	c.lost(d)
-	if text := d.got[0]["session"].(obj)["instructions"].(string); strings.Contains(text, "Lovely") || strings.Count(text, "Be kind.") != 1 || !strings.Contains(text, "paid") {
+	if text := d.got[0]["session"].(obj)["instructions"].(string); strings.Contains(text, "Lovely") || strings.Count(text, "Be kind.") != 1 || !strings.Contains(fmt.Sprint(d.texts()), "paid") {
+		t.Errorf("got %q and %v", text, d.texts())
+	}
+}
+
+// texts are the messages a member was sent as items.
+func (m *member) texts() []string { return contents(m.restored()) }
+
+// Such a server refuses to answer before it has a message.
+func TestTheOpenQuestionIsSentAsAMessage(t *testing.T) {
+	c := begin(t, true)
+	c.send(`{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"I live in Lisbon."}]}}`)
+	c.says(answer("1", "Lovely city.")...)
+	c.send(`{"type":"conversation.item.create","item":{"id":"q1","type":"message","role":"user","content":[{"type":"input_text","text":"Tell me about it."}]}}`)
+	c.speak(200, 9)
+	c.send(`{"type":"input_audio_buffer.commit"}`)
+	c.send(`{"type":"conversation.item.create","item":{"id":"q2","type":"message","role":"user","content":[{"type":"input_text","text":"In detail."}]}}`)
+	c.send(`{"type":"response.create"}`)
+	c.says(answer("2", "It has")[:midway]...)
+	c.types()
+	b := newMember(t, true)
+	c.lost(b)
+	if got := c.types(); !slices.Equal(got, []string{"response.done", "conversation.item.deleted"}) {
+		t.Errorf("the agent got %v", got)
+	}
+	if k := b.kinds(); !slices.Equal(k, []string{"session.update", "conversation.item.create", "input_audio_buffer.append", "input_audio_buffer.commit", "conversation.item.create", "response.create"}) {
+		t.Errorf("got %v", k)
+	}
+	if got := fmt.Sprint(b.texts()); !strings.Contains(got, "Tell me about it.") || !strings.Contains(got, "In detail.") || b.restored()[0]["id"] != "q1" {
+		t.Errorf("got %v", got)
+	}
+	text := b.got[0]["session"].(obj)["instructions"].(string)
+	if !strings.Contains(text, "Lovely city.") || strings.Contains(text, "Tell me") || strings.Contains(text, "detail") {
 		t.Errorf("got %q", text)
+	}
+	// And once more, to one that has to hear it all again.
+	d := newMember(t, true)
+	c.lost(d)
+	if got, want := fmt.Sprint(d.texts()), fmt.Sprint(b.texts()); got != want {
+		t.Errorf("got %v, not %v", got, want)
+	}
+}
+
+func TestTheResultOfACallIsSentAsAMessage(t *testing.T) {
+	c := begin(t, true)
+	c.says(call1(true)...)
+	c.send(`{"type":"conversation.item.create","item":{"id":"r1","type":"function_call_output","call_id":"c9","output":"paid"}}`)
+	c.send(`{"type":"response.create"}`)
+	c.types()
+	b := newMember(t, true)
+	c.lost(b)
+	if got := b.texts(); len(got) != 1 || !strings.Contains(got[0], "pay") || !strings.Contains(got[0], "paid") || !slices.Contains(b.kinds(), "response.create") {
+		t.Errorf("got %v, %v", got, b.kinds())
+	}
+	if got := c.types(); len(got) != 0 {
+		t.Errorf("the agent noticed: %v", got)
+	}
+}
+
+func TestAReplyWithoutAnOpenQuestion(t *testing.T) {
+	c := begin(t, true)
+	c.says(answer("1", "Hello.")...)
+	c.types()
+	b := newMember(t, true)
+	c.lost(b)
+	for range 2 {
+		c.send(`{"type":"response.create"}`)
+	}
+	if k := b.kinds(); !slices.Equal(k, []string{"session.update", "conversation.item.create", "response.create", "response.create"}) {
+		t.Errorf("got %v", k)
+	}
+	if got := c.types(); len(got) != 0 {
+		t.Errorf("the agent noticed: %v", got)
+	}
+	d := newMember(t, true)
+	c.lost(d)
+	c.send(`{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"Who are you?"}]}}`)
+	c.send(`{"type":"response.create"}`)
+	if got := d.texts(); len(got) != 2 || !strings.Contains(got[1], "Who are you?") { // the first is for the replies still asked for
+		t.Errorf("got %v", got)
+	}
+	// A new conversation has nothing to go on with. That is for the agent to hear.
+	n := begin(t, true)
+	n.send(`{"type":"response.create"}`)
+	if got := n.types(); got[len(got)-1] != "error" {
+		t.Errorf("got %v", got)
 	}
 }
 

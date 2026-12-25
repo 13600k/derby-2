@@ -134,7 +134,8 @@ type joining struct {
 	ctx    context.Context
 	c      Conn
 	l      *line
-	played int // bytes of sound
+	played int      // bytes of sound
+	open   []string // items that the member has not confirmed, by its IDs
 }
 
 func (j *joining) send(raw []byte) *dialect.APIError {
@@ -270,13 +271,13 @@ func (t *Talk) Join(ctx context.Context, c Conn, to Target) (agent [][]byte, fai
 		delete(want, "voice")
 		want = merge(obj{"audio": obj{"output": obj{"voice": v}}}, want)
 	}
-	recordings := t.retell(j.l, want)
+	again := t.retell(j.l, want)
 	told, fail := t.restore(j, want)
 	if fail != nil {
 		return nil, fail
 	}
 	if to.Plain {
-		fail = t.replay(j, recordings)
+		fail = t.replay(j, again)
 	} else {
 		fail = t.recreate(j)
 	}
@@ -426,66 +427,98 @@ func (it *item) sound(p obj, format string) []byte {
 
 // recreate makes the items anew. The member confirms each of them.
 func (t *Talk) recreate(j *joining) *dialect.APIError {
-	l, format := j.l, formatName(at(t.input(), "format"))
-	var open []string // by the member's IDs
-	confirm := func(most int) *dialect.APIError {
-		for len(open) > most {
-			ev, fail := j.next("conversation.item.added", "conversation.item.created")
-			if fail != nil {
-				return fail
-			}
-			if ev["type"] == "error" {
-				return &dialect.APIError{Class: dialect.BadRequest, Status: 400, Code: NeedsText, Message: "The member did not take an earlier part of the conversation: " + str(at(ev, "error")["message"])}
-			}
-			id := str(at(ev, "item")["id"])
-			if i := slices.Index(open, id); i >= 0 {
-				open = slices.Delete(open, i, i+1)
-			} else if id != "" && !l.hidden[id] { // it gave an ID of its own
-				own := l.agent(open[0])
-				l.toAgent[id], l.toMember[own], l.hidden[id] = own, id, true
-				open = open[1:]
-			}
-		}
-		return nil
-	}
+	format := formatName(at(t.input(), "format"))
 	for _, it := range t.items {
 		body := it.form(format)
 		if body == nil {
-			l.absent[it.id] = true
+			j.l.absent[it.id] = true
 			continue
 		}
-		id := it.id
-		if utf8.RuneCountInString(id) > maxID {
-			id = newID("item_")
-			l.toAgent[id], l.toMember[it.id] = it.id, id
-		}
-		body["id"], l.hidden[id] = id, true
-		if fail := j.send(event("conversation.item.create", obj{"item": body})); fail != nil {
+		if fail := j.create(it.id, body); fail != nil {
 			return fail
 		}
-		open = append(open, id)
-		if fail := confirm(ahead); fail != nil {
+		if fail := j.confirm(ahead); fail != nil {
 			return fail
 		}
 	}
-	return confirm(0)
+	return j.confirm(0)
 }
 
-type recording struct {
+// create makes an item that the agent knows already.
+func (j *joining) create(id string, body obj) *dialect.APIError {
+	own := id
+	if utf8.RuneCountInString(id) > maxID {
+		own = newID("item_")
+		j.l.toAgent[own], j.l.toMember[id] = id, own
+	}
+	body["id"], j.l.hidden[own] = own, true
+	j.open = append(j.open, own)
+	return j.send(event("conversation.item.create", obj{"item": body}))
+}
+
+// confirm waits until the member has taken all new items but the last few.
+func (j *joining) confirm(most int) *dialect.APIError {
+	l := j.l
+	for len(j.open) > most {
+		ev, fail := j.next("conversation.item.added", "conversation.item.created")
+		if fail != nil {
+			return fail
+		}
+		if ev["type"] == "error" {
+			return &dialect.APIError{Class: dialect.BadRequest, Status: 400, Code: NeedsText, Message: "The member did not take an earlier part of the conversation: " + str(at(ev, "error")["message"])}
+		}
+		id := str(at(ev, "item")["id"])
+		if i := slices.Index(j.open, id); i >= 0 {
+			j.open = slices.Delete(j.open, i, i+1)
+		} else if id != "" && !l.hidden[id] { // it gave an ID of its own
+			own := l.agent(j.open[0])
+			l.toAgent[id], l.toMember[own], l.hidden[id] = own, id, true
+			j.open = j.open[1:]
+		}
+	}
+	return nil
+}
+
+// told is a part of the conversation that a member without items gets to hear
+// after its instructions: a recording, or a message in text.
+type told struct {
 	id    string
 	sound []byte
+	body  obj
+}
+
+func written(body obj) bool {
+	return body != nil && body["role"] == "user" && !slices.ContainsFunc(parts(body), func(p obj) bool { return p["type"] != "input_text" })
 }
 
 // retell puts the conversation into the instructions, for a member that takes
 // no items. Recordings are played to it again, unless it would answer each.
-func (t *Talk) retell(l *line, want obj) (out []recording) {
+// What nobody has replied to yet is said again, because such a member doesn't
+// answer before it has heard something.
+func (t *Talk) retell(l *line, want obj) (out []told) {
 	if !l.to.Plain || len(t.items) == 0 {
 		return nil
 	}
 	in := at(want, "audio", "input")
+	open, played := 0, 0 // where the last reply ends, and recordings so far
+	for i, it := range t.items {
+		if it.body["role"] == "assistant" || it.body["type"] == "function_call" || it.body["type"] == "mcp_call" {
+			open = i + 1
+		}
+	}
 	var b strings.Builder
 	b.WriteString("\n\nThis conversation is already under way. So far:\n")
-	for _, it := range t.items {
+	for i, it := range t.items {
+		if i >= open {
+			body := it.form(formatName(at(in, "format")))
+			if it.body["type"] == "function_call_output" {
+				body = t.resultMessage(it.body)
+			}
+			if written(body) {
+				out = append(out, told{id: it.id, body: body})
+				continue
+			}
+		}
 		l.absent[it.id] = true
 		who := map[any]string{"assistant": "You", "user": "User", "system": "System"}[it.body["role"]]
 		switch str(it.body["type"]) {
@@ -496,9 +529,10 @@ func (t *Talk) retell(l *line, want obj) (out []recording) {
 					continue
 				}
 				if sound := it.sound(p, formatName(at(in, "format"))); sound != nil && in["turn_detection"] == nil && l.absent[it.id] {
-					out = append(out, recording{it.id, sound})
+					out = append(out, told{id: it.id, sound: sound})
 					delete(l.absent, it.id)
-					text = strings.Replace(text, spoken, fmt.Sprintf("[spoken, number %d of the recordings that follow]", len(out)), 1)
+					played++
+					text = strings.Replace(text, spoken, fmt.Sprintf("[spoken, number %d of the recordings that follow]", played), 1)
 				} else {
 					text = strings.Replace(text, spoken, noRecording, 1)
 				}
@@ -515,8 +549,10 @@ func (t *Talk) retell(l *line, want obj) (out []recording) {
 			fmt.Fprintf(&b, "Its result: %s\n", str(it.body["output"]))
 		}
 	}
-	b.WriteString("Go on from there.")
-	l.history = b.String()
+	if l.silent = len(out) == 0; len(l.absent) > 0 || played > 0 {
+		b.WriteString("Go on from there.")
+		l.history = b.String()
+	}
 	return out
 }
 
@@ -530,8 +566,17 @@ func (j *joining) play(sound []byte) *dialect.APIError {
 	return nil
 }
 
-func (t *Talk) replay(j *joining, recordings []recording) *dialect.APIError {
-	for _, r := range recordings {
+func (t *Talk) replay(j *joining, again []told) *dialect.APIError {
+	for _, r := range again {
+		if r.body != nil {
+			if fail := j.create(r.id, r.body); fail != nil {
+				return fail
+			}
+			if fail := j.confirm(0); fail != nil {
+				return fail
+			}
+			continue
+		}
 		if fail := j.play(r.sound); fail != nil {
 			return fail
 		}

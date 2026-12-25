@@ -278,6 +278,10 @@ func (l *live) take(ctx context.Context, ev obj) {
 		}
 		l.commit()
 	case "response.create":
+		if l.s.Voice.Plain && len(l.items) == 0 {
+			l.complain(ev, "response.create: commit audio or create a message first")
+			return
+		}
 		in, _ := ev["response"].(obj)
 		l.answer(ctx, in)
 	case "response.cancel":

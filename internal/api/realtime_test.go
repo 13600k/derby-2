@@ -141,6 +141,19 @@ func sound(ms int, v byte) string {
 }
 
 // said is the transcript of a finished reply.
+// asked returns the messages in text that a fake server was sent.
+func asked(f *fakellm.Server) (out []string) {
+	for _, h := range f.Heard() {
+		it, _ := h.Event["item"].(obj)
+		if parts, _ := it["content"].([]any); h.Type == "conversation.item.create" {
+			for _, p := range parts {
+				out = append(out, fmt.Sprint(p.(obj)["text"]))
+			}
+		}
+	}
+	return out
+}
+
 func said(done obj) string {
 	r := done["response"].(obj)
 	for _, x := range r["output"].([]any) {
@@ -453,8 +466,8 @@ func TestServersThatTakeNoItems(t *testing.T) {
 				text = fmt.Sprint(in["instructions"])
 			}
 		}
-		if got != "" || !strings.Contains(text, "User: I live in Lisbon.") || !strings.Contains(text, "User: sound 6") || !strings.HasPrefix(text, "Be kind.") {
-			t.Errorf("got %q from %q", got, text)
+		if got != "" || !strings.Contains(text, "User: I live in Lisbon.") || !strings.HasPrefix(text, "Be kind.") || !strings.HasSuffix(fmt.Sprint(asked(g.fakes[1])), "sound 6 Where?]") {
+			t.Errorf("got %q from %q and %q", got, text, asked(g.fakes[1]))
 		}
 		_ = p.c.CloseNow()
 		g.s.Engine.State.Recover("a")
@@ -465,6 +478,23 @@ func TestServersThatTakeNoItems(t *testing.T) {
 	}
 	if n := g.fakes[1].Heard()[len(g.fakes[1].Heard())-1].Session; n != 3 {
 		t.Errorf("%d sessions were opened", n)
+	}
+}
+
+func TestAQuestionIsAskedAgainWhereNoItemsAreTaken(t *testing.T) {
+	g := newVoice(t, 2)
+	g.fakes[0].Voice.Plain, g.fakes[1].Voice.Plain = true, true
+	g.fakes[0].Set("", fakellm.Cut)
+	p := g.talk()
+	p.send(write("Where do I live?"), reply)
+	if r := p.until("response.done")["response"].(obj); r["status"] != "failed" {
+		t.Fatalf("got %v", r)
+	}
+	if r := p.until("response.done")["response"].(obj); r["status"] != "completed" {
+		t.Errorf("got %v", r)
+	}
+	if got := asked(g.fakes[1]); !slices.Equal(got, []string{"Where do I live?"}) {
+		t.Errorf("the second server was asked %q", got)
 	}
 }
 

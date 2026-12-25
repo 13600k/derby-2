@@ -1,0 +1,22 @@
+# Two servers for voice conversations, beside those of compose.testrig-media.yml.
+# They share one model file and need about 1.2 GB of memory each.
+# DERBY2_VOICE is a folder with a llama.cpp audio model that can talk, as
+# model.gguf and mmproj.gguf. The drill was made with LFM3-Audio 2B in Q4_0.
+
+x-voice: &voice
+  image: ghcr.io/ggml-org/llama.cpp:server
+  restart: unless-stopped
+  volumes: ["${DERBY2_VOICE:?set it to the folder with the voice model}:/models:ro"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cpus: 4
+  mem_limit: 2g
+  command: -m /models/model.gguf --mmproj /models/mmproj.gguf -c 8192 -np 1 -t 4 --jinja --reasoning off --cache-ram 128 --host 0.0.0.0 --port 8080 --alias lfm3-audio
+
+services:
+  voice-a:
+    <<: *voice
+    container_name: derby2-voice-a
+  voice-b:
+    <<: *voice
+    container_name: derby2-voice-b

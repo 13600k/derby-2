@@ -2,7 +2,8 @@
 
 They test a deployed router with real clients, and they kill model servers. Use
 a router set up with `deploy/deploy.sh HOST ADDRESS testrig-media`, not one that
-agents depend on.
+agents depend on. `testrig-voice` adds two servers for the voice drill; without
+them it is skipped. They need a voice model, see `deploy/compose.testrig-voice.yml`.
 
     export DERBY2_HOST=myserver          # its name for ssh
     export DERBY2_ADDRESS=100.64.0.1     # the address it listens on

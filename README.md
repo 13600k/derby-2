@@ -157,6 +157,8 @@ llama.cpp server with an audio model.
   the agent's connection stays.
 - Members differ in whether they notice when someone stops talking. An agent that
   needs it should ask for `turn_detection`, and then gets a member that has it.
+- Without HTTPS, OpenAI's JavaScript SDK needs a `baseURL` that begins with `ws://`
+  for conversations, because it turns `http://` into `wss://`.
 - WebRTC, Gemini Live and sessions that only transcribe are not supported.
 
 ## Videos

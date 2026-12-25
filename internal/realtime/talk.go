@@ -62,10 +62,11 @@ type line struct {
 	toAgent  map[string]string // IDs of items that differ
 	toMember map[string]string
 	absent   map[string]bool // items that only the instructions tell of
-	hidden   map[string]bool // items that the agent knew before
+	hidden   map[string]bool // items that the agent knew before, or need not know
 	calls    map[string]bool // tool calls that the member made itself
 	skip     int             // answers to settings that were refused already
 	history  string          // what its instructions tell of the conversation
+	silent   bool            // it knows nothing but its instructions, and won't answer to those alone
 	early    [][]byte        // what it said while it was being joined
 }
 
@@ -484,6 +485,7 @@ func (t *Talk) FromAgent(raw []byte) (s Step) {
 		t.begins += len(t.sound)
 		t.sound, t.speech = nil, nil
 	case "input_audio_buffer.commit":
+		t.line.silent = false
 		w := t.expect(ev, raw)
 		w.sound = t.sound
 		t.begins += len(t.sound)
@@ -527,12 +529,13 @@ func (t *Talk) FromAgent(raw []byte) (s Step) {
 			own["previous_item_id"] = t.member(prev)
 		}
 		if call := str(it["call_id"]); it["type"] == "function_call_output" && t.line.to.Plain && !t.line.calls[call] {
-			own["item"] = obj{"id": it["id"], "type": "message", "role": "user", "content": []any{obj{"type": "input_text", "text": t.result(it)}}}
-			if it["id"] == nil {
-				delete(own["item"].(obj), "id")
+			message := t.resultMessage(it)
+			if it["id"] != nil {
+				message["id"] = it["id"]
 			}
+			own["item"] = message
 		}
-		w.event, ev = it, own
+		w.event, ev, t.line.silent = it, own, false
 	case "conversation.item.delete", "conversation.item.truncate", "conversation.item.retrieve":
 		id, kind := str(ev["item_id"]), str(ev["type"])
 		// Replies are restored as text, and there is no sound to cut off.
@@ -551,6 +554,12 @@ func (t *Talk) FromAgent(raw []byte) (s Step) {
 				s.Agent = append(s.Agent, Problem(fail, about))
 				return s
 			}
+		}
+		if t.line.silent {
+			t.line.silent = false
+			id := newID("item_")
+			t.line.hidden[id] = true
+			s.Member = append(s.Member, event("conversation.item.create", obj{"item": obj{"id": id, "type": "message", "role": "user", "content": []any{obj{"type": "input_text", "text": "Go on."}}}}))
 		}
 		t.expect(ev, raw)
 		if in, _ := at(ev, "response")["input"].([]any); len(t.line.toMember) > 0 {
@@ -663,6 +672,10 @@ func (t *Talk) result(out obj) string {
 		}
 	}
 	return "[The result of a tool call] " + str(out["output"])
+}
+
+func (t *Talk) resultMessage(out obj) obj {
+	return obj{"type": "message", "role": "user", "content": []any{obj{"type": "input_text", "text": t.result(out)}}}
 }
 
 // Request is the conversation in the form the loop guard reads.
