@@ -167,6 +167,12 @@ func (c *Catalog) fill(e *store.Endpoint, m *store.Member, typ caps.Type, list m
 		m.Catalog, changed = facts, true
 	}
 	if f, ok := list[m.Model]; ok {
+		if was, known := m.Reported["context_window"]; known && upstream.KindOf(e.Kind).Loads {
+			if _, told := f.Reported["context_window"]; !told { // it isn't loaded now
+				f.Reported = maps.Clone(f.Reported)
+				f.Reported["context_window"] = was
+			}
+		}
 		if !reflect.DeepEqual(f.Reported, m.Reported) && (len(f.Reported) > 0 || len(m.Reported) > 0) {
 			m.Reported, changed = f.Reported, true
 		}

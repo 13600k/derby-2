@@ -318,10 +318,17 @@ func unreachable(ctx context.Context, err error) *dialect.APIError {
 
 // get reads a small JSON document from an endpoint.
 func (c *Client) get(ctx context.Context, e *store.Endpoint, secret, addr string) (status int, h http.Header, body []byte, err error) {
+	return c.call(ctx, "GET", e, secret, addr, nil)
+}
+
+func (c *Client) call(ctx context.Context, method string, e *store.Endpoint, secret, addr string, payload []byte) (status int, h http.Header, body []byte, err error) {
 	ctx = context.WithValue(ctx, connectKey{}, 5*time.Second)
-	req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
+	req, err := http.NewRequestWithContext(ctx, method, addr, bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, nil, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	f := dialect.Format("")
 	if slices.Contains(e.Formats, dialect.Messages) {

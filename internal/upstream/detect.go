@@ -320,8 +320,13 @@ func (c *Client) Models(ctx context.Context, e *store.Endpoint, secret string) (
 			out = append(out, f)
 		}
 	}
-	if e.Kind == "llamacpp" && len(out) == 1 {
-		out[0].Slots = c.llamaProps(ctx, e, secret, out[0].Reported)
+	switch {
+	case e.Kind == "llamacpp" && len(out) == 1:
+		c.llamaProps(ctx, e, secret, &out[0])
+	case e.Kind == "ollama":
+		c.ollama(ctx, e, secret, out)
+	case e.Kind == "lmstudio":
+		c.lmstudio(ctx, e, secret, out)
 	}
 	slices.SortFunc(out, func(a, b Found) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil
@@ -460,9 +465,9 @@ func claude(tree map[string]any, put func(string, any)) (rejects []string) {
 	return rejects
 }
 
-// llamaProps reads what llama.cpp says about its one loaded model, and returns
-// how many slots it has.
-func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret string, s caps.Set) (slots int) {
+// llamaProps reads what llama.cpp says about its one loaded model.
+func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret string, f *Found) {
+	s := f.Reported
 	status, _, body, err := c.get(ctx, e, secret, strings.TrimSuffix(e.BaseURL, "/v1")+"/props")
 	var p struct {
 		Settings struct {
@@ -476,12 +481,13 @@ func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret strin
 		Voices     jsontext.Value `json:"voices"`
 	}
 	if err != nil || status != 200 {
-		return 0
+		return
 	}
 	if err := json.Unmarshal(body, &p); err != nil {
 		slog.Warn("llama.cpp's description of itself could not be read, so its slots and features are unknown", "endpoint", e.Name, "error", err)
-		return 0
+		return
 	}
+	f.Slots = max(p.Slots, 0)
 	s.Put("context_window", p.Settings.Context, caps.Reported)
 	s.Put("quantization", p.FType, caps.Reported)
 	var voices []string
@@ -500,7 +506,23 @@ func (c *Client) llamaProps(ctx context.Context, e *store.Endpoint, secret strin
 			s.Put(to, v, caps.Reported)
 		}
 	}
-	return max(p.Slots, 0)
+	if levels, _ := p.Template["reasoning_effort_levels"].([]any); len(levels) > 0 {
+		s.Put("reasoning", true, caps.Reported)
+		s.Put("reasoning_efforts", words(levels), caps.Reported)
+	}
+	refused, _ := p.Template["reasoning_effort_rejected"].([]any)
+	for _, l := range words(refused) {
+		f.Rejects = append(f.Rejects, refusals(l)...)
+	}
+}
+
+func words(list []any) (out []string) {
+	for _, v := range list {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // Facts is what the public list and the provider's own API documentation say
