@@ -58,13 +58,13 @@
 
 ### Task 5: Finding a reply again (`internal/session/recall.go`)
 
-**Produces:** `type Piece struct{ Token string; Chars, Text, Calls int; Plain bool }`, `type Reply struct{ Text string; Calls []Call; Pieces []Piece }`, `func (r *Recall) Keep(key string, chain [32]byte, reply Reply)`, `func (r *Recall) Find(key string, chain [32]byte, text string, calls []Call) (*Reply, bool)`, `Forget(key string)`, `Chain(req *dialect.Request) [][32]byte`.
+**Produces:** `func Before(req *dialect.Request) Trail`, `func (r *Recall) Restore(key string, trail Trail, req *dialect.Request) (remember func(*dialect.Response))`, `func (r *Recall) Prune(stays func(key string) bool)`, `func (r *Recall) Size() (replies, bytes int)`, `Thinking.Chars`.
 
-- [ ] Tests: review focus 3; same short answers, `call_0`, two keys; limits by number, bytes and age, whole conversations first; revoked key; race detector.
+- [x] Tests: review focus 3; same short answers, `call_0`, two keys; limits by number, bytes and age, whole conversations first; revoked key; race detector.
 
 ### Task 6: Putting it back (`internal/api/llm.go`, `internal/dialect/chat.go`, `internal/route`)
 
-**Consumes:** task 5. **Produces:** private field `derby2_reasoning` in assistant messages, `Thinking.Chars`, `EncodeOptions.Reads func(Origin) bool` and `Field string`, `upstream.SameModel(a, b string) bool`, `Job.Remember func(*dialect.Response)`, `Settings.ForgetReasoning`, `Detail.Recalled int`, setting `messages.no_reasoning`.
+**Consumes:** task 5. It puts sealed reasoning into the decoded conversation, so nothing private is ever part of a body. **Produces:** `Block.Message int`, `EncodeOptions.Reads func(Origin) bool` and `Field string`, `dialect.PutReasoning` for requests that pass unchanged otherwise, `upstream.SameModel(a, b string) bool`, `Job.Remember func(*dialect.Response)`, `Settings.ForgetReasoning`, `Detail.Recalled int`, setting `messages.no_reasoning`.
 
 - [ ] `fakellm`: strict DeepSeek, and a Claude that checks signatures and their order.
 - [ ] Tests end to end for a Chat agent that drops reasoning: Claude, Responses, OpenRouter details, own servers in their own field, another server with the same model; an unknown reply in the middle; review focus 2; two refusals stop it; off in Settings; nothing in the log database or prompt log; nothing private reaches a member.

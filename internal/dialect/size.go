@@ -15,7 +15,7 @@ func Size(r *Request) int {
 			case b.Result != nil:
 				walk(b.Result.Blocks)
 			case b.Thinking != nil:
-				n += len(b.Thinking.Text)
+				n += max(len(b.Thinking.Text), b.Thinking.Chars)
 			}
 		}
 	}

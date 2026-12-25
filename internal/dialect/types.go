@@ -143,6 +143,9 @@ type Thinking struct {
 	Text     string
 	Opaque   string
 	Redacted bool
+	// Chars is the size of sealed reasoning that the router put back, where it
+	// counts for the length of the conversation.
+	Chars int
 }
 
 type CacheHint struct{ TTL string }
