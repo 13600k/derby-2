@@ -87,5 +87,5 @@
 
 ### Task 9: On hightide, and the end
 
-- [ ] Drills: load made directly on a server, reasoning back in a tool loop, strict template. All earlier drills again.
-- [ ] Real Ollama on the Mac through the router. README, `docs/stage-6-report.md`, backup.
+- [x] Drills: load made directly on a server, reasoning back in a tool loop, strict template. All earlier drills again.
+- [x] Real Ollama on the Mac through the router. README, `docs/stage-6-report.md`, backup.

@@ -57,6 +57,15 @@ anything else that is OpenAI-compatible.
 - **One key can serve any number of agents.** Revoking it stops them all at once.
 - **Agents are told only what every member can do.** The smallest context window
   counts. Override any value on the model's page.
+- **"Who would answer?"** on a model's page shows which member would get a request
+  now, which comes next, and why the others wouldn't. No model gets a request for it.
+- **Lost reasoning comes back.** Many agents on Chat Completions don't send a model's
+  reasoning back, and some models then refuse to go on, or do worse. The router
+  remembers it for them: in memory only, separately for each key, until 6 hours after
+  its last use. You can turn that off in the settings.
+- **Members may have rules of their own,** such as a system message only at the
+  start. The router learns them from the first refusal, and rewrites the messages for
+  that member only.
 - **Prompts are not logged** unless you turn that on for a key. The exception is
   replies an agent asks the Responses API to store: the router keeps those
   encrypted for 7 days. You can turn that off in the settings.
@@ -88,12 +97,38 @@ plan's limit is used up, the model's next member goes on with the conversation.
   logged. It does travel through the router, so use HTTPS or a private network
   such as Tailscale.
 - The router sends nothing of its own on the plan: no tests and no summaries.
-- Anthropic [describes this setup](https://code.claude.com/docs/en/llm-gateway),
-  but doesn't say whether a gateway may go on with another provider. It also
+- Anthropic [describes this setup](https://code.claude.com/docs/en/llm-gateway) for
+  gateways that an organization runs. It says nothing about personal ones, or about
+  going on with another provider. It
   [doesn't allow](https://code.claude.com/docs/en/legal-and-compliance) serving
   other people from your plan.
 
 ## Your own servers
+
+**Check the context window.** Ollama gives a model
+[only about 4,000 tokens](https://docs.ollama.com/context-length) on graphics cards
+with less than 24 GB, whatever the model could take. `OLLAMA_CONTEXT_LENGTH` raises
+that. The router reads the window that a server really gives, and the model's page
+warns when it is small.
+
+When a conversation gets too long, Ollama drops the oldest messages without a word in
+two of its three APIs (as of 0.40.26). The router sends long ones to the third, which
+refuses them. The agent can then compact its conversation, or a larger member takes
+over.
+
+**Others may use them too.** Just before a request goes to one of your servers, the
+router asks how busy it is. One that others have filled is passed over while another
+member is free. If several of your servers are first in the order, one that has the
+model loaded goes before one that doesn't.
+
+- llama.cpp, vLLM and SGLang say how many requests they run, SGLang only when it is
+  started with `--enable-metrics`.
+- Ollama and LM Studio only say what is loaded. Other people's requests there stay
+  invisible to the router.
+
+**A llama.cpp server with several models** (`--models-dir`) works as one endpoint. The
+router doesn't load a model just to ask about it, so it knows little about one that
+was never loaded. "Test it now" loads it and fills in the rest.
 
 **Move conversations without reading them again.** Start llama.cpp servers with
 the same model file and version, let them share a folder, and give their endpoints
@@ -196,5 +231,6 @@ Go 1.27 and Node 24.
 
 - [Design](docs/superpowers/specs/2026-12-23-derby-2-design.md)
 - Reports on [stage 1](docs/stage-1-report.md), [stage 2](docs/stage-2-report.md),
-  [stage 4](docs/stage-4-report.md) and [stage 5](docs/stage-5-report.md): what was tested, and what was not
+  [stage 4](docs/stage-4-report.md), [stage 5](docs/stage-5-report.md) and
+  [stage 6](docs/stage-6-report.md): what was tested, and what was not
 - [Drills](scripts/drill/README.md) against a deployed router
