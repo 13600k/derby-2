@@ -165,7 +165,7 @@ test('who would answer, and why', async ({ page, rig }) => {
   const again = page.getByRole('button', { name: 'Look again' });
   for (let i = 0; i < 9 && !await again.evaluate((b) => b === document.activeElement); i++) await page.keyboard.press('Tab');
   await rig.become(0, { running: 1 });
-  await page.waitForTimeout(3100); // what a server said counts for three seconds
+  await page.waitForTimeout(600); // what a server said counts for half a second
   await page.keyboard.press('Enter');
   await expect(heading).toHaveText('Mac mini, llama.cpp would get it');
   await expect(again).toBeFocused();

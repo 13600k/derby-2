@@ -268,6 +268,18 @@ func TestLoadIsAskedOnce(t *testing.T) {
 	}
 }
 
+// What a server said a second ago says nothing about now.
+func TestLoadThatChangesQuickly(t *testing.T) {
+	g, ahead := newBusy(t, "llamacpp", "openai")
+	g.goes("ann", 1, "a")
+	g.fakes[0].Load.Fill(1, 0)
+	ahead(time.Second)
+	g.goes("bob", 1, "b")
+	g.fakes[0].Load.Fill(0, 0)
+	ahead(time.Second)
+	g.goes("cem", 1, "a")
+}
+
 func TestOnlyTheNextServerIsAsked(t *testing.T) {
 	asked := func(g *rig) (out []int) {
 		for _, f := range g.fakes {
@@ -282,8 +294,10 @@ func TestOnlyTheNextServerIsAsked(t *testing.T) {
 	if g.goes("ann", 1, "a"); !slices.Equal(asked(g), []int{0}) {
 		t.Error("it was asked for nothing")
 	}
-	g, ahead := newBusy(t, "llamacpp", "vllm", "sglang")
+	g, _ = newBusy(t, "llamacpp", "vllm", "sglang")
 	g.busy = true
+	now := time.Now() // it stands still, so that the requests come together
+	g.e.State.now = func() time.Time { return now }
 	for i := range 3 {
 		g.goes(fmt.Sprint("agent ", i), 1, "a")
 	}
@@ -292,7 +306,7 @@ func TestOnlyTheNextServerIsAsked(t *testing.T) {
 	}
 	g.fakes[0].Load.Fill(1, 0)
 	g.fakes[1].Load.Fill(1, 1)
-	ahead(longAfter)
+	now = now.Add(longAfter)
 	if g.goes("ann", 1, "c"); !slices.Equal(asked(g), []int{2, 1, 1}) {
 		t.Errorf("%v", asked(g))
 	}
