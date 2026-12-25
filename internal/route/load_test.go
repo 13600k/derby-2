@@ -280,6 +280,18 @@ func TestLoadThatChangesQuickly(t *testing.T) {
 	g.goes("cem", 1, "a")
 }
 
+// What the first server said still counts when the second one doesn't answer in
+// time.
+func TestFullServerBesideOneThatHangs(t *testing.T) {
+	g, ahead := newBusy(t, "llamacpp", "llamacpp")
+	g.fakes[0].Load.Fill(1, 0)
+	g.fakes[1].Load.Hang(true)
+	for _, who := range []string{"ann", "bob", "cem"} {
+		g.goes(who, 1, "b")
+		ahead(silence)
+	}
+}
+
 func TestOnlyTheNextServerIsAsked(t *testing.T) {
 	asked := func(g *rig) (out []int) {
 		for _, f := range g.fakes {

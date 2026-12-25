@@ -15,7 +15,7 @@ import (
 
 const (
 	askLimit = 500 * time.Millisecond // the longest that a request waits for servers to say how busy they are
-	valid    = 500 * time.Millisecond // how long their word counts, so that requests that come together share it
+	valid    = 750 * time.Millisecond // how long their word counts: longer than a request waits for the others'
 	shown    = 30 * time.Second       // how long people get to see it
 	silence  = 30 * time.Second       // how long a server that didn't answer isn't asked again
 	lingers  = time.Minute            // how long a server may go on with a request after the router hung up
