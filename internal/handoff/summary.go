@@ -238,7 +238,8 @@ func spoken(t dialect.Turn, size int) (out []string) {
 }
 
 // quotes returns the user's messages in at most size characters. The first one
-// is usually the task, so it goes before the latest ones.
+// is usually the task, so it goes first. Short ones, which are often rules and
+// facts, go before longer ones, and later ones before earlier ones.
 func quotes(turns []dialect.Turn, size int) string {
 	var all []string
 	for _, t := range turns {
@@ -247,12 +248,27 @@ func quotes(turns []dialect.Turn, size int) string {
 	if len(all) == 0 {
 		return ""
 	}
-	left, from := size-len(all[0]), len(all)
-	for from > 1 && len(all[from-1]) <= left {
-		from--
-		left -= len(all[from])
+	left, taken := size-len(all[0]), make([]bool, len(all))
+	taken[0] = true
+	for _, most := range []int{size / 8, size} {
+		for i, q := range slices.Backward(all) {
+			if taken[i] || len(q) > most {
+				continue
+			}
+			if len(q) > left {
+				break
+			}
+			taken[i] = true
+			left -= len(q)
+		}
 	}
-	return all[0] + strings.Join(all[from:], "")
+	var b strings.Builder
+	for i, q := range all {
+		if taken[i] {
+			b.WriteString(q)
+		}
+	}
+	return b.String()
 }
 
 func speaker(r dialect.Role) string {

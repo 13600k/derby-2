@@ -29,6 +29,7 @@ services:
   llama-c:
     <<: *llama
     container_name: derby2-llama-c
+    environment: [LLAMA_SERVER_SLOTS_DEBUG=1] # shows its last prompt, for a drill
     command: -m /models/Qwen3-0.6B-Q4_K_M.gguf -c 8192 -np 1 -fa on -t 5 --jinja --host 0.0.0.0 --port 8080 --alias qwen3-0.6b-q4 --cache-ram 1024
 
 volumes:

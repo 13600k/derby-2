@@ -195,6 +195,6 @@ Go 1.27 and Node 24.
     make test     # needs `make ui` once
 
 - [Design](docs/superpowers/specs/2026-12-23-derby-2-design.md)
-- Reports on [stage 1](docs/stage-1-report.md), [stage 2](docs/stage-2-report.md) and
-  [stage 4](docs/stage-4-report.md): what was tested, and what was not
+- Reports on [stage 1](docs/stage-1-report.md), [stage 2](docs/stage-2-report.md),
+  [stage 4](docs/stage-4-report.md) and [stage 5](docs/stage-5-report.md): what was tested, and what was not
 - [Drills](scripts/drill/README.md) against a deployed router

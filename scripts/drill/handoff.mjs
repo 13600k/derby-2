@@ -45,7 +45,10 @@ await part('long', async () => {
   try {
     const r = await stream({ model: 'drill-large', messages }, who), a = r.row.detail.attempts.at(-1), size = JSON.stringify(messages).length;
     check('a long conversation is answered by the small server', a.name === 'llama C' && a.shortened?.parts > 0, `${size} characters; ${names(r)}; ${JSON.stringify(a.shortened)}; ${r.ms} ms; header ${r.short}; read ${r.m.usage.input_tokens} tokens`);
-    check('what the user said in a short message is still known', /7319/.test(r.text), r.text);
+    const sent = JSON.parse(await ssh("curl -s http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' derby2-llama-c):8080/slots"))[0].prompt ?? '';
+    check('what the user said in a short message is passed on word for word', sent.includes('The gate code is 7319. Remember it.') && sent.includes('What is the gate code?'), `${sent.length} characters sent`);
+    // Whether such a small model reads it right is no pass or fail either.
+    console.log(`note: the small model ${/7319/.test(r.text) ? 'read it right' : 'misread it'}  [${r.text.slice(0, 80)}]`);
     messages.push({ role: 'assistant', content: r.text }, { role: 'user', content: 'What is the name of the vet? Reply with the name only. /no_think' });
     const n = await stream({ model: 'drill-large', messages }, who), b = n.row.detail.attempts.at(-1);
     check('the next turn uses the same summary', b.shortened?.parts === 0 && n.m.usage.cache_read_input_tokens > 100, `${n.ms} ms, ${n.m.usage.cache_read_input_tokens} tokens from cache`);

@@ -254,6 +254,27 @@ func TestUserMessagesAreKept(t *testing.T) {
 	}
 }
 
+// A few pasted pages must not push out what the user said in a sentence.
+func TestShortMessagesGoBeforeLongerOnes(t *testing.T) {
+	turns := []dialect.Turn{text(dialect.User, "The task."), text(dialect.User, "The gate code is 7319.")}
+	for i := range 8 {
+		turns = append(turns, text(dialect.Assistant, "Yes."), text(dialect.User, fmt.Sprintf("Page %d: ", i)+strings.Repeat("z", 1200)))
+	}
+	turns = append(turns, text(dialect.User, "Be brief."))
+	got := quotes(turns, 4000)
+	at := -1
+	for _, want := range []string{"The task.", "The gate code is 7319.", "Page 6:", "Page 7:", "Be brief."} {
+		i := strings.Index(got, want)
+		if i <= at {
+			t.Errorf("%q is missing or in the wrong place", want)
+		}
+		at = i
+	}
+	if len(got) > 4000 || strings.Contains(got, "Page 3:") {
+		t.Errorf("%d characters:\n%s", len(got), got)
+	}
+}
+
 func TestTooManyUserMessages(t *testing.T) {
 	turns := []dialect.Turn{text(dialect.User, "The task.")}
 	for i := range 100 {

@@ -96,7 +96,7 @@ In `internal/media`, not in a package of its own, because it needs the same form
 
 ### Task 8: On hightide
 
-- [ ] Two voice servers. A conversation goes on after its server is killed, both between turns and midway through a reply. OpenAI's own SDK holds a conversation.
-- [ ] All earlier drills again. Remove the voice model afterwards. Report, backup.
+- [x] Two voice servers. A conversation goes on after its server is killed, both between turns and midway through a reply. OpenAI's own SDK holds a conversation.
+- [x] All earlier drills again. Remove the voice model afterwards. Report, backup.
 
 A real video needs about 4 GB of model files on hightide, more than was agreed. The user decides about that after the report.

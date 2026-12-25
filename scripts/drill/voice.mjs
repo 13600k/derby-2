@@ -11,7 +11,7 @@ import { agents, api, attempt as step, check, done, keys, sleep, ssh, state, up 
 const names = ['voice A', 'voice B'], model = 'drill-voice';
 const box = (name) => `derby2-${name.replace(' ', '-').toLowerCase()}`;
 const must = async (...a) => { const r = await api(...a); if (r.status !== 200) throw new Error(`${a[0]} ${a[1]}: ${r.status} ${JSON.stringify(r.body)}`); return r.body; };
-if (!ssh(`docker ps -q -f name=${box(names[0])}`)) { console.log('skipped: there are no voice servers, see compose.testrig-voice.yml'); process.exit(); }
+if (!(await ssh(`docker ps -aq -f name=${box(names[0])}`)).trim()) { console.log('skipped: there are no voice servers, see compose.testrig-voice.yml'); process.exit(); }
 let s = await state();
 if (process.argv[2] === 'clean') {
   if (s.models.some((m) => m.id === model)) await must('DELETE', `/models/${model}`);
@@ -164,6 +164,7 @@ try {
     await t.ask('Say OK.');
     await kill('voice A'); await kill('voice B');
     const e = await t.ask('Are you there?').then((r) => r.text, (e) => String(e.message));
+    for (let i = 0; i < 40 && t.closed === null; i++) await sleep(50);
     check('without any server the agent gets an error and is hung up', t.closed !== null && t.errors.length > 0, e);
   });
 } finally {
