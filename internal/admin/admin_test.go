@@ -49,6 +49,7 @@ func newRig(t *testing.T) *rig {
 	llm := httptest.NewServer(g.fake)
 	g.llm = llm.URL
 	client := upstream.NewClient("test", st.Secret)
+	client.Anthropic = "http://127.0.0.1:1/v1" // no test may reach the real one
 	agents := &api.Server{Store: st, Index: session.NewIndex(), Recall: session.NewRecall(nil), Limiter: guard.NewLimiter(), Recorder: obs.NewRecorder(st, "test"), Engine: route.NewEngine(client, upstream.NewFetcher(), dialect.NewSealer(st.Box.Derive("reasoning")))}
 	st.OnChange(agents.Enforce)
 	g.s = &Server{Store: st, Agents: agents, Client: client, Catalog: &Catalog{Store: st, Client: client}, Version: "test",
@@ -367,19 +368,19 @@ func TestWindowOfAnUnloadedModel(t *testing.T) {
 		f := upstream.Found{ID: "q", Reported: caps.Set{}}
 		f.Reported.Put("tools", true, caps.Reported)
 		f.Reported.Put("context_window", step.told, caps.Reported)
-		list := map[string]upstream.Found{"q": f}
-		c.fill(e, m, caps.Language, list)
+		list := offered{"q": f}
+		c.fill(e, m, caps.Language, list, true)
 		if n, _ := m.Caps().Int("context_window"); n != step.want {
 			t.Fatalf("step %d: %d tokens, not %d", i, n, step.want)
 		}
-		if c.fill(e, m, caps.Language, list) {
+		if c.fill(e, m, caps.Language, list, true) {
 			t.Fatalf("step %d: a refresh without news changed something", i)
 		}
 	}
 	e.Kind = "openrouter" // it always tells, so silence is news
 	f := upstream.Found{ID: "q", Reported: caps.Set{}}
 	f.Reported.Put("tools", true, caps.Reported)
-	c.fill(e, m, caps.Language, map[string]upstream.Found{"q": f})
+	c.fill(e, m, caps.Language, offered{"q": f}, true)
 	if n, known := m.Caps().Int("context_window"); known {
 		t.Fatalf("an old window of %d tokens stayed", n)
 	}

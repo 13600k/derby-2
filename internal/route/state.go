@@ -96,6 +96,14 @@ func (s *State) at(key string) *health {
 	return h
 }
 
+// of returns what has been learned about a member, only to read it.
+func (s *State) of(c *candidate) *health {
+	if h := s.health[target(c.e, c.m)]; h != nil {
+		return h
+	}
+	return &health{}
+}
+
 // account is what is known about the candidate's login. A limit or a refusal is
 // that person's own, and others may use the same endpoint.
 func (s *State) account(c *candidate) *health {

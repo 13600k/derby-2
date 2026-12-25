@@ -66,6 +66,7 @@ func newRig(t *testing.T, formats ...dialect.Format) *rig {
 	}
 	g.s = &Server{Store: st, Index: session.NewIndex(), Limiter: guard.NewLimiter(), Recorder: obs.NewRecorder(st, "test"), Version: "test",
 		Engine: route.NewEngine(upstream.NewClient("test", st.Secret), upstream.NewFetcher(), dialect.NewSealer(st.Box.Derive("reasoning")))}
+	g.s.Engine.Client.Anthropic = "http://127.0.0.1:1/v1" // no test may reach the real one
 	g.s.Recall = session.NewRecall(g.s.Engine.Sealer)
 	st.OnChange(g.s.Enforce)
 	model := store.LogicalModel{ID: "coder", Aliases: []string{"claude-coder"}, Placement: store.InOrder, Stickiness: store.WhileCached}

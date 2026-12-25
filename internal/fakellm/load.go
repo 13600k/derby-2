@@ -1,10 +1,13 @@
 package fakellm
 
 import (
+	"cmp"
+	"encoding/json/v2"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,12 +17,15 @@ import (
 // own replies count too, for as long as it works on them.
 type Load struct {
 	As     string        // llamacpp, vllm, sglang, ollama or lmstudio
+	Model  string        // what it runs, "ok" if empty
 	Slots  int           // how many it runs at once, if the program says so
+	Shy    bool          // it tells the window only of a loaded model, like an older Ollama
 	Linger time.Duration // how long it goes on after a caller hung up
 
 	mu        sync.Mutex
 	running   int // from elsewhere
 	waiting   int
+	window    int
 	own       int
 	cold      bool
 	hanging   bool
@@ -32,6 +38,9 @@ func (l *Load) Fill(running, waiting int) {
 	l.running, l.waiting = running, waiting
 	l.mu.Unlock()
 }
+
+// Resize sets how long a conversation can be, for a program that says so.
+func (l *Load) Resize(tokens int) { l.mu.Lock(); l.window = tokens; l.mu.Unlock() }
 
 // Unload takes the model out of memory, until the next request.
 func (l *Load) Unload() { l.mu.Lock(); l.cold = true; l.mu.Unlock() }
@@ -59,7 +68,7 @@ func (l *Load) begin(r *http.Request) (end func()) {
 }
 
 func (l *Load) serve(w http.ResponseWriter, r *http.Request) bool {
-	paths := map[string][]string{"llamacpp": {"/props", "/slots"}, "vllm": {"/metrics"}, "sglang": {"/metrics"}, "ollama": {"/api/ps"}, "lmstudio": {"/api/v1/models"}}[l.As]
+	paths := map[string][]string{"llamacpp": {"/props", "/slots"}, "vllm": {"/metrics"}, "sglang": {"/metrics"}, "ollama": {"/api/ps", "/api/show"}, "lmstudio": {"/api/v1/models"}}[l.As]
 	at := slices.Index(paths, r.URL.Path)
 	if at < 0 {
 		return false
@@ -68,8 +77,9 @@ func (l *Load) serve(w http.ResponseWriter, r *http.Request) bool {
 	if at == 0 {
 		l.questions++
 	}
-	running, waiting, cold, hanging := l.running+l.own, l.waiting, l.cold, l.hanging
+	running, waiting, window, cold, hanging := l.running+l.own, l.waiting, l.window, l.cold, l.hanging
 	l.mu.Unlock()
+	name := l.name()
 	if hanging {
 		<-r.Context().Done()
 		return true
@@ -89,20 +99,66 @@ func (l *Load) serve(w http.ResponseWriter, r *http.Request) bool {
 			names = []string{"sglang:num_running_reqs", "sglang:num_queue_reqs"}
 		}
 		for i, n := range []int{running, waiting} {
-			_, _ = fmt.Fprintf(w, "# TYPE %s gauge\n%s{model_name=\"ok\"} %d.0\n", names[i], names[i], n)
+			_, _ = fmt.Fprintf(w, "# TYPE %s gauge\n%s{model_name=%q} %d.0\n", names[i], names[i], name, n)
 		}
 	case "/api/ps":
-		models := []obj{{"name": "ok:latest"}}
+		models := []obj{{"name": tagged(name), "context_length": window}}
 		if cold {
 			models = []obj{}
 		}
 		reply(w, 200, obj{"models": models})
-	default:
-		loaded := `{"id":"ok","config":{"parallel":` + fmt.Sprint(l.Slots) + `}}`
-		if cold {
-			loaded = ""
+	case "/api/show":
+		var in struct {
+			Model string `json:"model"`
 		}
-		_, _ = io.WriteString(w, strings.Replace(`{"models":[{"type":"llm","key":"ok","loaded_instances":[*]}]}`, "*", loaded, 1))
+		if json.UnmarshalRead(r.Body, &in) != nil || tagged(in.Model) != tagged(name) {
+			reply(w, 404, obj{"error": "model not found"})
+			break
+		}
+		out := obj{"capabilities": []string{"completion", "tools", "thinking"}, "details": obj{"quantization_level": "Q4_K_M"}}
+		if window > 0 && !l.Shy {
+			out["serving_context_length"] = window
+		}
+		reply(w, 200, out)
+	default:
+		loaded := []obj{{"id": name, "config": obj{"parallel": l.Slots, "context_length": window}}}
+		if cold {
+			loaded = []obj{}
+		}
+		reply(w, 200, obj{"models": []obj{{"type": "llm", "key": name, "loaded_instances": loaded}}})
 	}
 	return true
 }
+
+func (l *Load) name() string { return cmp.Or(l.Model, "ok") }
+
+func tagged(name string) string {
+	if strings.Contains(name, ":") {
+		return name
+	}
+	return name + ":latest"
+}
+
+// become changes what the server is, and how busy others keep it.
+func (s *Server) become(q url.Values) {
+	n := func(k string) int { v, _ := strconv.Atoi(q.Get(k)); return v }
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if q.Has("as") {
+		s.Load = &Load{As: q.Get("as"), Model: q.Get("model"), Slots: n("slots")}
+	}
+	if s.Load == nil {
+		return
+	}
+	if q.Has("window") {
+		s.Load.Resize(n("window"))
+	}
+	if q.Has("running") || q.Has("waiting") {
+		s.Load.Fill(n("running"), n("waiting"))
+	}
+	if q.Has("unload") {
+		s.Load.Unload()
+	}
+}
+
+func (s *Server) load() *Load { s.mu.Lock(); defer s.mu.Unlock(); return s.Load }

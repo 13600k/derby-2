@@ -113,7 +113,7 @@ func Sample(t caps.Type, s caps.Set, extra ...string) *Request {
 		if v, _ := s.List("voices"); len(v) > 0 {
 			body["voice"] = v[0]
 		}
-	case caps.Image:
+	case caps.Image, caps.Video:
 		body["prompt"] = "A plain red circle on a white background"
 	case caps.Transcription:
 		format, _ := body["response_format"].(string)

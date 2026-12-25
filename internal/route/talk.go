@@ -155,7 +155,7 @@ func (x *Call) fit() (all, apart []*candidate, lacking map[string]string) {
 			}
 		}
 		if what != "" {
-			c.why, lacking[e.Name] = "it has no "+what, what
+			c.why, lacking[m.ID] = "it has no "+what, what
 			apart = append(apart, c)
 			continue
 		}

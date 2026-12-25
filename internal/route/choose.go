@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -34,9 +35,10 @@ type candidate struct {
 	tight  bool // it found the conversation too long
 	cuts   int  // how often that happened
 	short  *handoff.Short
-	heir   bool // it finishes another member's reply
-	slow   bool // its first token may take a while: it is busy, or has to load the model
-	cut    bool // the router hung up on it, and it may not have noticed yet
+	heir   bool   // it finishes another member's reply
+	by     string // the rule that puts it first
+	slow   bool   // its first token may take a while: it is busy, or has to load the model
+	cut    bool   // the router hung up on it, and it may not have noticed yet
 
 	silent bool // it would cut a conversation that is too long without a word
 }
@@ -52,8 +54,8 @@ func fingerprint(login string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// candidates lists the members that can serve a request at all. For the rest it
-// says what they lack.
+// candidates lists the members that can serve a request at all. For the others
+// that are switched on it says what they lack.
 func candidates(j *Job) (out []*candidate, lacking map[string]string) {
 	lacking = map[string]string{}
 	for i := range j.Model.Members {
@@ -74,17 +76,17 @@ func candidates(j *Job) (out []*candidate, lacking map[string]string) {
 		c.avoidCuts(j)
 		if e.Auth == store.AgentLogin {
 			if j.Login == "" || c.format != j.Format {
-				lacking[e.Name] = claudeOnly
+				lacking[m.ID] = claudeOnly
 				continue
 			}
 			c.login = fingerprint(j.Login)
 		}
 		if len(j.Request.Needs) > 0 && c.format != j.Format {
-			lacking[e.Name] = strings.Join(j.Request.Needs, ", ")
+			lacking[m.ID] = strings.Join(j.Request.Needs, ", ")
 			continue
 		}
 		if what := missing(j.Request, c.caps); what != "" {
-			lacking[e.Name] = what
+			lacking[m.ID] = what
 			continue
 		}
 		out = append(out, c)
@@ -199,8 +201,8 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 	return best
 }
 
-// rank lists the members that are free now, the best first. It is called with
-// the lock held, and changes nothing.
+// rank lists the members that are free now, the best first, and notes why that
+// one is. It is called with the lock held, and changes nothing else.
 func (s *State) rank(j *Job, all []*candidate, skip map[string]bool) []*candidate {
 	now := s.now()
 	var free []*candidate
@@ -208,7 +210,7 @@ func (s *State) rank(j *Job, all []*candidate, skip map[string]bool) []*candidat
 		if skip[c.m.ID] || s.resting(c) != nil {
 			continue
 		}
-		if n := c.m.Room(); n > 0 && (s.at(target(c.e, c.m)).active >= n || s.behind(j, target(c.e, c.m))) {
+		if n := c.m.Room(); n > 0 && (s.of(c).active >= n || s.behind(j, target(c.e, c.m))) {
 			continue
 		}
 		free = append(free, c)
@@ -220,13 +222,13 @@ func (s *State) rank(j *Job, all []*candidate, skip map[string]bool) []*candidat
 	small := func(c *candidate) bool {
 		window, ok := c.caps.Int("context_window")
 		per := 4.0
-		if h := s.health[target(c.e, c.m)]; h != nil && h.Chars > 0 {
+		if h := s.of(c); h.Chars > 0 {
 			per = h.Chars
 		}
 		return ok && float64(j.chars)/per > float64(window)
 	}
 	load := func(c *candidate) float64 {
-		h, others := s.at(target(c.e, c.m)), 0
+		h, others := s.of(c), 0
 		if w := s.word(c); w != nil {
 			others = w.others
 		}
@@ -261,7 +263,7 @@ func (s *State) rank(j *Job, all []*candidate, skip map[string]bool) []*candidat
 		case store.ByLoad:
 			return cmp.Compare(load(a), load(b))
 		case store.Fastest: // unmeasured members go first, to be measured
-			return cmp.Compare(s.at(target(a.e, a.m)).FirstMS, s.at(target(b.e, b.m)).FirstMS)
+			return cmp.Compare(s.of(a).FirstMS, s.of(b).FirstMS)
 		case store.Cheapest:
 			return cmp.Compare(price(a), price(b))
 		}
@@ -270,7 +272,7 @@ func (s *State) rank(j *Job, all []*candidate, skip map[string]bool) []*candidat
 	slices.SortStableFunc(free, func(a, b *candidate) int {
 		return cmp.Or(cmp.Compare(last(a), last(b)), placed(a, b), cmp.Compare(a.index, b.index))
 	})
-	class := last(free[0])
+	class, by := last(free[0]), string(j.Model.Placement)
 
 	// A server that has the model in memory goes before one that has to load it.
 	// This is only between the user's own servers at the front: a provider that
@@ -288,16 +290,20 @@ func (s *State) rank(j *Job, all []*candidate, skip map[string]bool) []*candidat
 		}
 		return -1
 	})
+	if free[0] != top {
+		by = "loaded"
+	}
 
 	if j.Media == nil && j.Model.Stickiness != store.NotSticky {
 		cached := j.Model.Stickiness == store.WhileCached
 		p, known := s.places[j.conversation()]
+		home := "home"
 		if known && cached && !now.Before(p.Until) {
 			known = false
 		}
 		if !known && !j.Identity.Main() { // a new subagent joins others like it
 			p, known = s.starts[j.Model.ID+" "+j.Identity.Prefix]
-			known = known && now.Before(p.Until)
+			known, home = known && now.Before(p.Until), "start"
 		}
 		if known {
 			group := j.group(p.Member)
@@ -307,12 +313,22 @@ func (s *State) rank(j *Job, all []*candidate, skip map[string]bool) []*candidat
 			})
 			if at < 0 && group != "" { // the next best is a server that can get at the cache
 				at = slices.IndexFunc(free, func(c *candidate) bool { return c.e.CacheGroup == group && fits(c) })
+				home = "group"
 			}
 			if at >= 0 {
 				first(free, at)
+				by = home
 			}
 		}
 	}
+	switch class {
+	case 0:
+	case 1:
+		by = "filled"
+	default:
+		by = "small"
+	}
+	free[0].by = by
 	return free
 }
 
@@ -363,7 +379,7 @@ func (s *State) settle(j *Job, c *candidate) {
 	s.remember(s.places, j.conversation(), place{c.m.ID, s.now(), s.now().Add(j.warmth(c))})
 }
 
-// insist reserves a Claude plan that rests, when nobody else can answer.
+// insist returns a Claude plan that rests, when nobody else can answer.
 // Anthropic then says itself what is wrong, in words that Claude Code
 // understands, and a plan that works again is noticed at once.
 func (s *State) insist(all []*candidate, skip map[string]bool) *candidate {
@@ -371,7 +387,6 @@ func (s *State) insist(all []*candidate, skip map[string]bool) *candidate {
 	defer s.mu.Unlock()
 	for _, c := range all {
 		if c.login != "" && !skip[c.m.ID] && s.resting(c) != nil {
-			s.at(target(c.e, c.m)).active++
 			return c
 		}
 	}
@@ -402,6 +417,29 @@ func (s *State) next(all []*candidate, skip map[string]bool) (at time.Time, full
 		}
 	}
 	return at, full, ok
+}
+
+// wait says when to look for a member again, if nobody is free. ok is false when
+// that is no use. short means that a smaller member could have a summary now.
+func (e *Engine) wait(j *Job, all []*candidate, not map[string]bool, began time.Time, short bool) (at time.Time, ok bool) {
+	at, full, ok := e.State.next(all, not)
+	until := began.Add(time.Duration(j.Model.HoldSeconds) * time.Second)
+	if full && j.Model.HoldSeconds > 0 && !short {
+		until = later(until, began.Add(e.Queue))
+	}
+	return at, ok && !at.After(until) && time.Now().Before(until)
+}
+
+// without adds the members to skip for which the conversation would have to be
+// shortened.
+func (e *Engine) without(j *Job, all []*candidate, skip map[string]bool, top int) map[string]bool {
+	not := maps.Clone(skip)
+	for _, c := range all {
+		if e.tight(j, c, top) {
+			not[c.m.ID] = true
+		}
+	}
+	return not
 }
 
 func later(a, b time.Time) time.Time {

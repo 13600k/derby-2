@@ -255,6 +255,7 @@ func TestLoadQuestionThatHangs(t *testing.T) {
 // Requests that arrive together ask once, and nobody waits longer than the first.
 func TestLoadIsAskedOnce(t *testing.T) {
 	g, _ := newBusy(t, "vllm", "openai")
+	g.busy = true
 	g.fakes[0].Load.Hang(true)
 	start := time.Now()
 	var all sync.WaitGroup
@@ -277,10 +278,12 @@ func TestOnlyTheNextServerIsAsked(t *testing.T) {
 		return out
 	}
 	g, _ := newBusy(t, "openai", "llamacpp")
+	g.busy = true
 	if g.goes("ann", 1, "a"); !slices.Equal(asked(g), []int{0}) {
 		t.Error("it was asked for nothing")
 	}
 	g, ahead := newBusy(t, "llamacpp", "vllm", "sglang")
+	g.busy = true
 	for i := range 3 {
 		g.goes(fmt.Sprint("agent ", i), 1, "a")
 	}

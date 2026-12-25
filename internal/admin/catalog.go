@@ -108,24 +108,18 @@ func (c *Catalog) Known(kind string) []upstream.Found {
 // Refresh updates every member's facts and saves them if anything changed.
 func (c *Catalog) Refresh(ctx context.Context) error {
 	cfg := c.Store.Snapshot()
-	lists := map[string]map[string]upstream.Found{}
+	lists := map[string]offered{}
 	offers := map[string][]caps.Service{} // of endpoints from before these were looked up
 	for i := range cfg.Endpoints {
 		e := &cfg.Endpoints[i]
 		if !e.Enabled {
 			continue
 		}
-		short, cancel := context.WithTimeout(ctx, 20*time.Second)
-		found, err := c.Client.Models(short, e, c.Store.Secret(e.ID))
-		cancel()
+		found, err := c.list(ctx, e)
 		if err != nil {
 			continue // it is resting or gone, and what was known before still stands
 		}
-		lists[e.ID] = map[string]upstream.Found{}
-		for _, f := range found {
-			lists[e.ID][f.ID] = f
-		}
-		if e.Services == nil {
+		if lists[e.ID] = found; e.Services == nil {
 			short, cancel := context.WithTimeout(ctx, 20*time.Second)
 			_, offers[e.ID] = c.Client.Offers(short, e, c.Store.Secret(e.ID))
 			cancel()
@@ -141,12 +135,53 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 			for j := range cfg.Models[i].Members {
 				m := &cfg.Models[i].Members[j]
 				if e := cfg.Endpoint(m.EndpointID); e != nil {
-					changed = c.fill(e, m, cfg.Models[i].Type, lists[e.ID]) || changed
+					changed = c.fill(e, m, cfg.Models[i].Type, lists[e.ID], true) || changed
 				}
 			}
 		}
 		return changed
 	}
+	return c.save(cfg, apply)
+}
+
+// Look asks one endpoint again. Without keep, the windows it told before count no
+// longer, because someone changed something there.
+func (c *Catalog) Look(ctx context.Context, e *store.Endpoint, keep bool) error {
+	found, err := c.list(ctx, e)
+	if err != nil {
+		return err
+	}
+	return c.save(c.Store.Snapshot(), func(cfg *store.Config) (changed bool) {
+		for i := range cfg.Models {
+			for j := range cfg.Models[i].Members {
+				if m := &cfg.Models[i].Members[j]; m.EndpointID == e.ID {
+					changed = c.fill(e, m, cfg.Models[i].Type, found, keep) || changed
+				}
+			}
+		}
+		return changed
+	})
+}
+
+// offered is what an endpoint offers, by name.
+type offered map[string]upstream.Found
+
+func (c *Catalog) list(ctx context.Context, e *store.Endpoint) (offered, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	found, err := c.Client.Models(ctx, e, c.Store.Secret(e.ID))
+	if err != nil {
+		return nil, err
+	}
+	out := offered{}
+	for _, f := range found {
+		out[f.ID] = f
+	}
+	return out, nil
+}
+
+// save applies new facts, but only if they change something.
+func (c *Catalog) save(cfg *store.Config, apply func(*store.Config) bool) error {
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -161,13 +196,14 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 	return c.Store.Update("router", "model facts refreshed", "", func(e *store.Edit) error { apply(e.Config); return nil })
 }
 
-// fill sets what the catalog and the endpoint say about a member.
-func (c *Catalog) fill(e *store.Endpoint, m *store.Member, typ caps.Type, list map[string]upstream.Found) (changed bool) {
+// fill sets what the catalog and the endpoint say about a member. With keep, the
+// last window of a model that isn't loaded now still stands.
+func (c *Catalog) fill(e *store.Endpoint, m *store.Member, typ caps.Type, list offered, keep bool) (changed bool) {
 	if facts := c.Facts(e.Kind, m.Model, typ); !reflect.DeepEqual(facts, m.Catalog) && (len(facts) > 0 || len(m.Catalog) > 0) {
 		m.Catalog, changed = facts, true
 	}
 	if f, ok := list[m.Model]; ok {
-		if was, known := m.Reported["context_window"]; known && upstream.KindOf(e.Kind).Loads {
+		if was, known := m.Reported["context_window"]; known && keep && upstream.KindOf(e.Kind).Loads {
 			if _, told := f.Reported["context_window"]; !told { // it isn't loaded now
 				f.Reported = maps.Clone(f.Reported)
 				f.Reported["context_window"] = was

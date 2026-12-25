@@ -177,7 +177,7 @@ const (
 )
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
+	path, load := r.URL.Path, s.load()
 	switch {
 	case path == "/_control":
 		q := r.URL.Query()
@@ -193,9 +193,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if q.Has("release") {
 			s.Release()
 		}
+		s.become(q)
 		reply(w, 200, obj{"ok": true})
 		return
-	case s.Load != nil && s.Load.serve(w, r):
+	case load != nil && load.serve(w, r):
 		return
 	case s.Llama != nil && (path == "/props" || strings.HasPrefix(path, "/slots") || r.Method == "GET" && path == "/v1/models"):
 		s.Llama.serve(s, w, r)
@@ -225,10 +226,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	format, model := "", ""
 	switch {
 	case r.Method == "GET" && strings.HasSuffix(path, "/models"):
-		reply(w, 200, obj{"object": "list", "data": []obj{{"id": "ok", "object": "model", "owned_by": "fakellm"}, {"id": "tool", "object": "model", "owned_by": "fakellm"}}})
+		names := []string{"ok", "tool"}
+		if load != nil && load.Model != "" {
+			names = []string{load.Model}
+		}
+		list := []obj{}
+		for _, n := range names {
+			list = append(list, obj{"id": n, "object": "model", "owned_by": "fakellm"})
+		}
+		reply(w, 200, obj{"object": "list", "data": list})
 		return
-	case path == "/v1/completions" && s.Load != nil:
-		s.complete(w, r)
+	case path == "/v1/completions" && load != nil:
+		s.complete(w, r, load)
 		return
 	case strings.HasSuffix(path, "/messages/count_tokens"):
 		reply(w, 200, obj{"input_tokens": len(body) / 4})
@@ -297,8 +306,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cached = was
 		defer leave()
 	}
-	if s.Load != nil {
-		defer s.Load.begin(r)()
+	if load != nil {
+		defer load.begin(r)()
 	}
 	if stream, _ := in["stream"].(bool); !stream && format != gemini {
 		reply(w, 400, obj{"error": obj{"type": "invalid_request_error", "message": "the fake server only streams"}})
@@ -309,11 +318,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // complete answers a request of the old completions API, the second half once it
 // is released.
-func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
+func (s *Server) complete(w http.ResponseWriter, r *http.Request, load *Load) {
 	s.mu.Lock()
 	release := s.release
 	s.mu.Unlock()
-	defer s.Load.begin(r)()
+	defer load.begin(r)()
 	w.Header().Set("Content-Type", "text/event-stream")
 	_, _ = io.WriteString(w, `data: {"choices":[{"text":"Hello "}]}`+"\n\n")
 	_ = http.NewResponseController(w).Flush()

@@ -20,6 +20,7 @@ import (
 	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
 	"github.com/13600k/derby-2/internal/obs"
+	"github.com/13600k/derby-2/internal/route"
 	"github.com/13600k/derby-2/internal/store"
 	"github.com/13600k/derby-2/internal/upstream"
 )
@@ -109,10 +110,12 @@ func (s *Server) Handler() http.Handler {
 	on("DELETE /api/endpoints/{id}", s.deleteEndpoint)
 	on("GET /api/endpoints/{id}/models", s.endpointModels)
 	on("POST /api/endpoints/{id}/clear", s.clear)
+	on("POST /api/endpoints/{id}/refresh", s.refresh)
 	on("POST /api/models", s.addModel)
 	on("PUT /api/models/{id...}", s.editModel)
 	on("DELETE /api/models/{id...}", s.deleteModel)
 	on("POST /api/preview", s.preview)
+	on("POST /api/decide", s.decide)
 	on("POST /api/start-over", s.startOver)
 	on("POST /api/members/{id}/test", s.test)
 	on("POST /api/keys", s.addKey)
@@ -474,11 +477,23 @@ func (s *Server) clear(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return obj{"ok": true}, s.Store.Audit(source(r), "rest ended", e.Name, "")
 }
 
+// refresh has an endpoint say again what its models can do.
+func (s *Server) refresh(_ http.ResponseWriter, r *http.Request) (any, error) {
+	e := s.Store.Snapshot().Endpoint(r.PathValue("id"))
+	if e == nil {
+		return nil, missing
+	}
+	if err := s.Catalog.Look(r.Context(), e, false); err != nil {
+		return nil, bad("%s.", upper(err.Error()))
+	}
+	return obj{"ok": true}, nil
+}
+
 // complete fills in what the UI does not send: facts about members, which only
 // the server may set.
 func (s *Server) complete(ctx context.Context, m *store.LogicalModel, old *store.LogicalModel) {
 	cfg := s.Store.Snapshot()
-	lists := map[string]map[string]upstream.Found{}
+	lists := map[string]offered{}
 	for i := range m.Members {
 		x := &m.Members[i]
 		x.Catalog, x.Reported, x.Tested, x.Rejects, x.Slots = nil, nil, nil, nil, 0
@@ -497,17 +512,11 @@ func (s *Server) complete(ctx context.Context, m *store.LogicalModel, old *store
 			continue
 		}
 		if _, done := lists[e.ID]; !done {
-			lists[e.ID] = map[string]upstream.Found{}
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			found, err := s.Client.Models(ctx, e, s.Store.Secret(e.ID))
+			short, cancel := context.WithTimeout(ctx, 10*time.Second)
+			lists[e.ID], _ = s.Catalog.list(short, e)
 			cancel()
-			if err == nil {
-				for _, f := range found {
-					lists[e.ID][f.ID] = f
-				}
-			}
 		}
-		s.Catalog.fill(e, x, m.Type, lists[e.ID])
+		s.Catalog.fill(e, x, m.Type, lists[e.ID], true)
 	}
 }
 
@@ -591,6 +600,27 @@ func (s *Server) preview(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return view(api.Describe(cfg, m, s.Agents.Engine.State.Statuses(cfg), out)), nil
 }
 
+// decide says who would get a request now. No model gets one.
+func (s *Server) decide(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Model string `json:"model"`
+		route.Question
+	}
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	cfg := s.Store.Snapshot()
+	m := cfg.Model(in.Model)
+	if m == nil {
+		return nil, missing
+	}
+	out, fail := s.Agents.Engine.Preview(r.Context(), cfg, m, in.Question)
+	if fail != nil {
+		return nil, bad("%s", fail.Message)
+	}
+	return out, nil
+}
+
 // startOver forgets what an embedding model's vectors look like. The first
 // member that answers sets it again.
 func (s *Server) startOver(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -653,6 +683,9 @@ func (s *Server) test(_ http.ResponseWriter, r *http.Request) (any, error) {
 				}
 				return nil
 			})
+			if err == nil && upstream.KindOf(e.Kind).Loads { // the model is loaded now, and has a window
+				_ = s.Catalog.Look(r.Context(), e, true)
+			}
 			return obj{"works": true, "tests": tests}, err
 		}
 	}

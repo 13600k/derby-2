@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -184,7 +183,6 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 		res.Err = nobody(j, lacking)
 		return res
 	}
-	hold := began.Add(time.Duration(j.Model.HoldSeconds) * time.Second)
 	defer e.State.leave(j)
 	skip := map[string]bool{}
 	var last, refusal, plan *dialect.APIError // refusal: a complaint about the request itself; plan: what a Claude plan answered
@@ -194,12 +192,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 	for tries := 0; tries < maxAttempts; {
 		not := skip
 		if whole {
-			not = maps.Clone(skip)
-			for _, c := range all {
-				if e.tight(j, c, top) {
-					not[c.m.ID] = true
-				}
-			}
+			not = e.without(j, all, skip, top)
 		}
 		c := heir
 		if heir = nil; c == nil {
@@ -207,12 +200,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 			c = e.State.pick(j, all, not)
 		}
 		if c == nil {
-			at, full, ok := e.State.next(all, not)
-			until := hold
-			if full && j.Model.HoldSeconds > 0 && len(not) == len(skip) {
-				until = later(hold, began.Add(e.Queue))
-			}
-			if !ok || at.After(until) || !time.Now().Before(until) {
+			if at, ok := e.wait(j, all, not, began, len(not) > len(skip)); !ok {
 				if len(not) > len(skip) {
 					whole = false
 					continue
@@ -223,6 +211,7 @@ func (e *Engine) Serve(ctx context.Context, j *Job) *Result {
 					}
 					break
 				}
+				e.State.take(c)
 			} else {
 				from := time.Now()
 				changed := e.State.join(j, all, not)

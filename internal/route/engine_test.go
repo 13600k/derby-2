@@ -31,6 +31,7 @@ type rig struct {
 	index *session.Index
 
 	recall *session.Recall
+	busy   bool // several requests at once, or their number counts: a look ahead would be wrong, or in the way
 }
 
 var quick = store.Timers{Connect: 1, FirstToken: 0.15, Thinking: 0.4, Gap: 0.15}
@@ -53,6 +54,7 @@ func newRig(t *testing.T, formats ...dialect.Format) *rig {
 	}
 	g.cfg.Models = []store.LogicalModel{model}
 	g.e = NewEngine(upstream.NewClient("test", func(string) string { return "" }), upstream.NewFetcher(), dialect.NewSealer([32]byte{1}))
+	g.e.Client.Anthropic = "http://127.0.0.1:1/v1" // nobody listens there
 	g.recall = session.NewRecall(g.e.Sealer)
 	return g
 }
@@ -127,7 +129,9 @@ func (g *rig) job(f dialect.Format, body string, h http.Header) *Job {
 
 func (g *rig) do(ctx context.Context, j *Job) reply {
 	g.t.Helper()
+	compare := g.foresee(ctx, j)
 	res := g.e.Serve(ctx, j)
+	compare(res)
 	out := reply{Result: res, Collector: &dialect.Collector{}, raw: j.Sink.(*sink).String()}
 	if !j.Request.Stream {
 		if res.Reply != nil {
@@ -616,6 +620,7 @@ func TestTestsBringAMemberBack(t *testing.T) {
 
 func TestManyAtOnce(t *testing.T) {
 	g := newRig(t, dialect.Messages, dialect.Chat, dialect.Responses)
+	g.busy = true
 	g.model().Placement, g.model().HoldSeconds = store.ByLoad, 5
 	for i := range g.fakes {
 		g.member(i).MaxConcurrent = 8

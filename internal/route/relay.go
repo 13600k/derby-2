@@ -99,11 +99,11 @@ func (x *relay) serving() (all, apart []*candidate, lacking map[string]string) {
 		}
 		c := &candidate{e: e, m: m, kind: upstream.KindOf(e.Kind), caps: m.Caps(), index: i, model: j.Model}
 		if e.Services != nil && !slices.Contains(e.Services, j.Media.Service) {
-			lacking[e.Name] = string(j.Media.Service)
+			lacking[m.ID] = string(j.Media.Service)
 			continue
 		}
 		if what := j.Media.Missing(c.caps); what != "" {
-			lacking[e.Name] = what
+			lacking[m.ID] = what
 			continue
 		}
 		if l, ok := s.alike(j.Model, e, m); ok && l.Value < store.SameVectors {
@@ -205,17 +205,12 @@ func (x *relay) run(ctx context.Context) {
 // waiting is no use.
 func (x *relay) seat(ctx context.Context, all []*candidate, skip map[string]bool) (c *candidate, gone bool) {
 	j, s := x.j, x.e.State
-	hold := x.began.Add(time.Duration(j.Model.HoldSeconds) * time.Second)
 	for {
 		if c := s.pick(j, all, skip); c != nil {
 			return c, false
 		}
-		at, full, ok := s.next(all, skip)
-		until := hold
-		if full && j.Model.HoldSeconds > 0 {
-			until = later(hold, x.began.Add(x.e.Queue))
-		}
-		if !ok || at.After(until) || !time.Now().Before(until) {
+		at, ok := x.e.wait(j, all, skip, x.began, false)
+		if !ok {
 			return nil, false
 		}
 		from := time.Now()

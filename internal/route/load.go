@@ -136,7 +136,7 @@ func (s *State) word(c *candidate) *word {
 // it more than it takes.
 func (s *State) filled(c *candidate) bool {
 	w := s.word(c)
-	return w != nil && (w.Full || w.others > 0 && w.room(c) > 0 && s.at(target(c.e, c.m)).active+w.others >= w.room(c))
+	return w != nil && (w.Full || w.others > 0 && w.room(c) > 0 && s.of(c).active+w.others >= w.room(c))
 }
 
 func (s *State) unloaded(c *candidate) bool {
