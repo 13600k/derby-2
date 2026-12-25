@@ -18,7 +18,7 @@ round() {
   for d in "$@"; do echo "== $d"; cat "$DERBY2_DRILL/$(echo "$d" | tr ' .' '--').log"; done
 }
 make -s -C ../.. build || exit 1
-round sdks.mjs images.mjs scripted.mjs
+round sdks.mjs images.mjs scripted.mjs ollama.mjs
 round breakin.mjs revoke.mjs others.mjs video.mjs
 round load.mjs recall.mjs strict.mjs
 round kill.mjs

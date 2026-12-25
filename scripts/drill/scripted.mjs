@@ -4,12 +4,11 @@
 // Needs `make build` first. Uses nothing outside a temporary folder.
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-const here = (p) => fileURLToPath(new URL(p, import.meta.url)), dir = mkdtempSync(join(tmpdir(), 'derby2-drill-')), procs = [];
-const A = 18420, B = 18421, M = 18422, agents = `http://127.0.0.1:${A}`, admin = `http://127.0.0.1:${B}`, seen = [];
+import { dir, start } from './local.mjs';
+const here = (p) => fileURLToPath(new URL(p, import.meta.url)), procs = [], M = 18422, seen = [];
 
 const model = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
   if (q.method === 'GET') { s.setHeader('content-type', 'application/json'); return s.end('{"object":"list","data":[{"id":"scripted"}]}'); }
@@ -24,16 +23,11 @@ const model = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b +
   s.end(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 1, model: 'scripted', choices: [], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } })}\n\ndata: [DONE]\n\n`);
 }); }).listen(M, '127.0.0.1');
 
-const router = spawn(here('../../bin/derby2'), [], { stdio: ['ignore', 'ignore', 'pipe'], env: { DERBY2_DATA: join(dir, 'data'), DERBY2_KEY_FILE: join(dir, 'keys/master.key'), DERBY2_AGENT_ADDR: `127.0.0.1:${A}`, DERBY2_ADMIN_ADDR: `127.0.0.1:${B}`, DERBY2_DRAIN: '1s' } });
-procs.push(router); process.on('exit', () => procs.forEach((p) => p.kill()));
-const code = await new Promise((ok, no) => { let l = ''; router.stderr.on('data', (d) => { const m = /code=([A-Z0-9-]+)/.exec((l += d)); if (m) ok(m[1]); }); router.on('exit', () => no(new Error(l))); });
-let cookie = '';
-const api = async (method, path, body) => { const r = await fetch(admin + '/api' + path, { method, headers: { 'content-type': 'application/json', cookie }, body: body && JSON.stringify(body) }); cookie = r.headers.get('set-cookie')?.split(';')[0] ?? cookie; const j = await r.json(); if (!r.ok) throw new Error(`${path}: ${JSON.stringify(j)}`); return j; };
-for (let i = 0; i < 50 && !(await fetch(admin + '/health').then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
-await api('POST', '/setup', { code, password: 'only-for-this-drill-1' });
+const { agents, api, key: make } = await start(18420);
+process.on('exit', () => procs.forEach((p) => p.kill()));
 const e = await api('POST', '/endpoints', { name: 'scripted', kind: 'custom', base_url: `http://127.0.0.1:${M}/v1`, formats: ['chat'], auth: 'none', enabled: true });
 await api('POST', '/models', { id: 'scripted', aliases: ['claude-scripted'], name: '', description: '', placement: 'order', stickiness: 'cache', hold_seconds: 0, members: [{ id: '', endpoint_id: e.id, model: 'scripted', enabled: true, override: { context_window: { v: 200000, source: 'override' }, tools: { v: true, source: 'override' } } }] });
-const made = await api('POST', '/keys', { name: 'drill' }), key = made.key ?? made.secret ?? made.plain;
+const key = await make('drill');
 
 const ask = 'Read the file note.txt in this folder and tell me the locker number in it.';
 const run = (which, cmd, args, env) => new Promise((ok) => {

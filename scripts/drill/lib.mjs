@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { admin, agents, address, host, secret } from './env.mjs';
 export { admin, agents, address };
+export { attempt, check, done } from './check.mjs';
 export const keys = JSON.parse(secret('keys.json'));
 const cookies = JSON.parse(secret('cookies.json'));
 export const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
@@ -20,8 +21,3 @@ export const up = (n) => ssh(`docker start ${n} >/dev/null; for i in $(seq 60); 
 /** The log's record of a request, which is written a moment after the reply. */
 export const record = async (id) => { for (let i = 0; i < 50; i++) { const q = await api('GET', `/requests/${id}`); if (q.status === 200) return q.body.request ?? q.body; await sleep(100); } throw new Error(`no record of ${id}`); };
 export const rested = async () => { for (const e of (await state()).endpoints) await api('POST', `/endpoints/${e.id}/clear`); };
-let failed = 0;
-const t0 = Date.now();
-export const check = (name, ok, detail = '') => { if (!ok) failed++; console.log(`${ok ? 'pass' : 'FAIL'} ${((Date.now() - t0) / 1000).toFixed(1).padStart(5)}s  ${name}${detail ? `  [${String(detail).replace(/\s+/g, ' ').slice(0, 260)}]` : ''}`); };
-export const attempt = async (name, fn) => { try { await fn(); } catch (e) { check(name, false, e?.stack?.slice(0, 500) ?? e); } };
-export const done = () => process.exit(failed ? 1 : 0);
