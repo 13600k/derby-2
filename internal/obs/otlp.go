@@ -84,7 +84,7 @@ func spans(r *Record) []obj {
 // send exports a batch without waiting for it. When the collector is slow,
 // batches are skipped.
 func (e *exporter) send(endpoint string, batch []*Record) {
-	if endpoint == "" {
+	if endpoint == "" || len(batch) == 0 {
 		return
 	}
 	select {

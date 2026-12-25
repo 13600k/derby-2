@@ -198,6 +198,7 @@ func serve() error {
 			agents.Limiter.Spend(id, "", u.Cost, u.Tokens)
 		}
 	}
+	agents.Resume()
 	st.OnChange(agents.Enforce)
 
 	a, err := net.Listen("tcp", env("DERBY2_AGENT_ADDR", ":8420"))
@@ -218,6 +219,7 @@ func serve() error {
 	back, halt := context.WithCancel(context.Background()) // background work outlives the last reply
 	defer halt()
 	go agents.Recorder.Run(back)
+	go agents.Follow(back)
 	go engine.Watch(back, st.Snapshot, time.Second)
 	go catalog.Run(back)
 	save := func() {

@@ -38,6 +38,10 @@ type Server struct {
 	Recorder *obs.Recorder
 	Version  string
 
+	// Pace is how often members are asked about running videos.
+	Pace   Pace
+	studio studio
+
 	mu   sync.Mutex
 	open map[string]map[*call]bool // running requests by key
 
@@ -62,6 +66,13 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST "+v.Path(), s.other(v))
 	}
 	mux.HandleFunc("GET "+caps.Realtime.Path(), s.realtime)
+	for _, v := range []caps.Service{caps.Videos, caps.VideoEdits, caps.VideoExtensions} {
+		mux.HandleFunc("POST "+v.Path(), s.makeVideo(v))
+	}
+	mux.HandleFunc("GET /v1/videos", s.listVideos)
+	mux.HandleFunc("GET /v1/videos/{id}", s.oneVideo)
+	mux.HandleFunc("DELETE /v1/videos/{id}", s.deleteVideo)
+	mux.HandleFunc("GET /v1/videos/{id}/content", s.videoContent)
 	mux.HandleFunc("POST /v2/rerank", s.other(caps.Reranking)) // where Cohere's SDK looks for it
 	mux.HandleFunc("GET /v1/models", s.models)
 	mux.HandleFunc("GET /v1/models/{id...}", s.oneModel)
@@ -292,6 +303,7 @@ func (s *Server) Enforce(cfg *store.Config) {
 			s.end(id, &dialect.APIError{Class: dialect.Denied, Status: 401, Type: "authentication_error", Code: "invalid_api_key", Message: "This API key was revoked or has expired."})
 		}
 	}
+	s.stopFilms(cfg)
 }
 
 // StopAll ends every open request, when a shutdown has waited long enough.

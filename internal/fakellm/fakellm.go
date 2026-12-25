@@ -4,6 +4,7 @@
 package fakellm
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -78,6 +79,7 @@ type Server struct {
 	heard    []Heard
 	sessions int
 	talking  int
+	films    []*Film
 }
 
 func New(o Options) *Server {
@@ -134,7 +136,7 @@ func (s *Server) mode(model string) string {
 	name, _, _ := strings.Cut(model, ":")
 	switch name {
 	case RateLimit, Quota, Overloaded, Auth, Forbidden, Broken, NoModel, SlowFirst, Pings, Stall, Cut, CutEarly, ErrorFirst, ErrorMid, TooLong,
-		BadRequest, NoSampling, NoOld, Refuse, RefuseTool, Tool, Think, SilentThink, Long, Ignore, Fewer:
+		BadRequest, NoSampling, NoOld, Refuse, RefuseTool, Tool, Think, SilentThink, Long, Ignore, Fewer, Forget, Spoil, Late:
 		return name
 	}
 	return OK
@@ -219,7 +221,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		format = gemini
 		model = strings.TrimSuffix(path[strings.LastIndex(path, "/")+1:], ":streamGenerateContent")
 	default:
-		if r.Method != "POST" || !s.other(w, r, path, body) {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !s.videos(w, r, path, body) && (r.Method != "POST" || !s.other(w, r, path, body)) {
 			http.NotFound(w, r)
 		}
 		return

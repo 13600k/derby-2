@@ -71,6 +71,10 @@ type Call struct {
 	Type  string
 	// Bearer sends the key in Authorization, whatever the endpoint's usual way.
 	Bearer bool
+	// Root counts the path from the server's address, without its /v1.
+	Root bool
+	// Once is sent as Idempotency-Key.
+	Once string
 }
 
 // body returns the request body and its length. It can be called again.
@@ -131,6 +135,9 @@ func noOAuth(list string) string {
 func (c *Client) request(ctx context.Context, call Call, path string) (*http.Request, *dialect.APIError) {
 	e := call.Endpoint
 	addr, own := strings.TrimRight(e.BaseURL, "/")+path, e.Auth == store.AgentLogin
+	if call.Root {
+		addr = rootOf(e) + path
+	}
 	if own {
 		if call.Login == "" {
 			return nil, &dialect.APIError{Class: dialect.Auth, Status: 401, Type: "authentication_error", Message: "A Claude plan only works with the login that Claude Code sends."}
@@ -174,6 +181,9 @@ func (c *Client) request(ctx context.Context, call Call, path string) (*http.Req
 		c.sign(req, e, call.Format, c.secret(e.ID))
 	}
 	req.Header.Set("Content-Type", cmp.Or(call.Type, "application/json"))
+	if call.Once != "" {
+		req.Header.Set("Idempotency-Key", call.Once)
+	}
 	return req, nil
 }
 

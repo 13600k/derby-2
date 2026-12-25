@@ -32,6 +32,7 @@ import (
 const secret = "sk-provider-secret-1234"
 
 type rig struct {
+	stop   func() // following videos
 	t      *testing.T
 	s      *Server
 	url    string

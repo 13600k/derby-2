@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -34,8 +35,11 @@ func newOther(t *testing.T) *rig {
 
 const audioForm = "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmy-transcription\r\n--b\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nNames: Ada\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nsecret sound\r\n--b--\r\n"
 
-func (g *rig) records() []*obs.Record {
+// records returns the log, once it has at least n entries. An agent has its
+// reply a moment before that is logged.
+func (g *rig) records(n int) []*obs.Record {
 	g.t.Helper()
+	eventually(g.t, fmt.Sprintf("%d requests are logged", n), func() bool { l, _ := g.s.Recorder.List(obs.Filter{}); return len(l) >= n })
 	g.finish()
 	l, err := g.s.Recorder.List(obs.Filter{})
 	if err != nil {
@@ -71,7 +75,7 @@ func TestOtherAPIs(t *testing.T) {
 			t.Errorf("%s: %d %v %.300s", w.path, res.StatusCode, res.Header, got)
 		}
 	}
-	for i, r := range g.records() {
+	for i, r := range g.records(len(all)) {
 		if w := all[i]; r.Status != 200 || r.Class != "" || r.Session != "" || r.Tries != 1 || w.used != nil && !w.used(r) {
 			t.Errorf("%s is logged as %+v", w.path, r)
 		}
@@ -114,7 +118,7 @@ func TestBrokenSpeechIsNotTakenForWhole(t *testing.T) {
 	if b, err := io.ReadAll(res.Body); err == nil {
 		t.Errorf("%d bytes looked like all of it", len(b))
 	}
-	if r := g.records()[0]; r.Class != string(dialect.Stalled) || r.Status != 200 {
+	if r := g.records(1)[0]; r.Class != string(dialect.Stalled) || r.Status != 200 {
 		t.Errorf("logged as %+v", r)
 	}
 }
@@ -124,7 +128,7 @@ func TestUploadsAreNotLogged(t *testing.T) {
 	g.call("POST", "/v1/audio/transcriptions", audioForm, "Content-Type", "multipart/form-data; boundary=b")
 	g.edit(func(e *store.Edit) { e.Keys[0].LogPrompt = true })
 	g.call("POST", "/v1/audio/transcriptions", audioForm, "Content-Type", "multipart/form-data; boundary=b")
-	l := g.records()
+	l := g.records(2)
 	if p, _ := g.s.Recorder.Prompt(l[0].ID); p != nil {
 		t.Errorf("kept without being asked: %s", p)
 	}

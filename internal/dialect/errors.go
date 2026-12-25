@@ -35,6 +35,10 @@ const (
 	Expired      Class = "session_expired" // a realtime session reached its time limit, which is nobody's fault
 )
 
+// OutcomeUnknown is the code of a failure after which a video may be in the
+// making, or not. Agents have to be able to tell it from others.
+const OutcomeUnknown = "outcome_unknown"
+
 // APIError is a failure in a form every codec can express.
 type APIError struct {
 	Class       Class

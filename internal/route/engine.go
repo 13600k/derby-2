@@ -92,6 +92,8 @@ type Job struct {
 	// Media is the request to a model of another type. Format, Body and Request
 	// are empty then.
 	Media *media.Request
+	// Source is the job whose video this one edits or continues.
+	Source *Take
 
 	// Login is Claude Code's own, and only a Claude plan gets it. It is not
 	// kept, logged or shown anywhere.
@@ -145,8 +147,13 @@ type Result struct {
 	// Estimated means a reply ended early and its tokens were counted from the
 	// text, because members send their own count last.
 	Estimated bool
-	First     time.Duration // from the request's arrival to its first output
-	Waited    time.Duration // spent holding for a member
+	// Take is the video job that a member has begun. Its place there stays taken
+	// until Done is called.
+	Take *Take
+	// Unclear means that a member may have begun a video job without saying so.
+	Unclear bool
+	First   time.Duration // from the request's arrival to its first output
+	Waited  time.Duration // spent holding for a member
 }
 
 const (

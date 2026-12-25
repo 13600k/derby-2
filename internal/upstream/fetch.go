@@ -59,9 +59,8 @@ func NewFetcher() *Fetcher {
 		return f.allow(a)
 	}}
 	f.http = &http.Client{
-		Timeout: 20 * time.Second,
 		// No proxy: it would do the connecting, and the check with it.
-		Transport: &http.Transport{DialContext: d.DialContext, DisableCompression: true, TLSHandshakeTimeout: 5 * time.Second, MaxIdleConns: 10, IdleConnTimeout: 10 * time.Second},
+		Transport: &http.Transport{DialContext: d.DialContext, DisableCompression: true, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 20 * time.Second, MaxIdleConns: 10, IdleConnTimeout: 10 * time.Second},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 3 {
 				return errors.New("too many redirects")
@@ -82,35 +81,51 @@ func checkURL(u *url.URL) error {
 	return nil
 }
 
-// Fetch downloads a file of at most max bytes and returns its type.
-func (f *Fetcher) Fetch(ctx context.Context, link string, max int64) (string, []byte, error) {
+// Open begins to download a file.
+func (f *Fetcher) Open(ctx context.Context, link string) (*http.Response, error) {
 	u, err := url.Parse(link)
 	if err != nil {
-		return "", nil, errors.New("the link is not valid")
+		return nil, errors.New("the link is not valid")
 	}
 	if err := checkURL(u); err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
-		return "", nil, errors.New("the link is not valid")
+		return nil, errors.New("the link is not valid")
 	}
 	req.Header.Set("User-Agent", "derby2")
 	res, err := f.http.Do(req)
 	if err != nil {
 		if errors.Is(err, errPrivate) {
-			return "", nil, errPrivate
+			return nil, errPrivate
 		}
 		var ue *url.Error
 		if errors.As(err, &ue) && !errors.As(ue.Err, new(*net.OpError)) {
-			return "", nil, ue.Err
+			return nil, ue.Err
 		}
-		return "", nil, errors.New("the server could not be reached")
+		return nil, errors.New("the server could not be reached")
+	}
+	if res.StatusCode != 200 {
+		_ = res.Body.Close()
+		return nil, fmt.Errorf("the server answered %d", res.StatusCode)
+	}
+	return res, nil
+}
+
+// Fetch downloads a file of at most max bytes and returns its type.
+func (f *Fetcher) Fetch(ctx context.Context, link string, max int64) (string, []byte, error) {
+	most := 20 * time.Second
+	if max > 50<<20 { // a video
+		most = 2 * time.Minute
+	}
+	ctx, stop := context.WithTimeout(ctx, most)
+	defer stop()
+	res, err := f.Open(ctx, link)
+	if err != nil {
+		return "", nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return "", nil, fmt.Errorf("the server answered %d", res.StatusCode)
-	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, max+1))
 	if err != nil {
 		return "", nil, errors.New("the download broke off")

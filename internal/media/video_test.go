@@ -286,20 +286,40 @@ func TestClips(t *testing.T) {
 }
 
 func TestWhereAClipIs(t *testing.T) {
-	for kind, want := range map[string][3]Door{
-		"custom":     {{"GET", "/videos/a%2Fb", false}, {"GET", "/videos/a%2Fb/content", false}, {"DELETE", "/videos/a%2Fb", false}},
-		"vllm":       {{"GET", "/videos/a%2Fb", false}, {"GET", "/videos/a%2Fb/content", false}, {"DELETE", "/videos/a%2Fb", false}},
-		"openrouter": {{"GET", "/videos/a%2Fb", false}, {"GET", "/videos/a%2Fb/content?index=0", false}, {}},
-		"xai":        {{"GET", "/videos/a%2Fb", false}, {}, {}},
-		"gemini":     {{"GET", "/interactions/a%2Fb", false}, {}, {"POST", "/interactions/a%2Fb/cancel", false}},
-		"sdcpp":      {{"GET", "/sdcpp/v1/jobs/a%2Fb", true}, {}, {"POST", "/sdcpp/v1/jobs/a%2Fb/cancel", true}},
+	for kind, want := range map[string][4]Door{
+		"custom":     {{"GET", "/videos/a%2Fb", false}, {"GET", "/videos/a%2Fb/content", false}, {"DELETE", "/videos/a%2Fb", false}, {"DELETE", "/videos/a%2Fb", false}},
+		"vllm":       {{"GET", "/videos/a%2Fb", false}, {"GET", "/videos/a%2Fb/content", false}, {"DELETE", "/videos/a%2Fb", false}, {"DELETE", "/videos/a%2Fb", false}},
+		"openrouter": {{"GET", "/videos/a%2Fb", false}, {"GET", "/videos/a%2Fb/content?index=0", false}, {}, {}},
+		"xai":        {{"GET", "/videos/a%2Fb", false}, {}, {}, {}},
+		"gemini":     {{"GET", "/interactions/a%2Fb", false}, {}, {"POST", "/interactions/a%2Fb/cancel", false}, {"DELETE", "/interactions/a%2Fb", false}},
+		"sdcpp":      {{"GET", "/sdcpp/v1/jobs/a%2Fb", true}, {}, {"POST", "/sdcpp/v1/jobs/a%2Fb/cancel", true}, {}},
 	} {
-		if got := [3]Door{ClipState(kind, "a/b"), ClipFile(kind, "a/b"), ClipEnd(kind, "a/b")}; got != want {
+		if got := [4]Door{ClipState(kind, "a/b"), ClipFile(kind, "a/b"), ClipEnd(kind, "a/b", false), ClipEnd(kind, "a/b", true)}; got != want {
 			t.Errorf("%s: %+v", kind, got)
 		}
 	}
 	if d := ClipState("custom", ".."); strings.Contains(d.Path, "..") {
 		t.Errorf("a member's ID leads elsewhere: %s", d.Path)
+	}
+}
+
+func TestThePrintOfARequest(t *testing.T) {
+	same := []*Request{
+		read(t, caps.Videos, `{"model":"m","prompt":"A cat","seconds":4}`), read(t, caps.Videos, `{"seconds":"4","prompt":"A cat","model":"m"}`),
+	}
+	if same[0].Print() != same[1].Print() || upload(t, caps.Videos, "prompt", "x", "input_reference", "@"+dot).Print() != upload(t, caps.Videos, "prompt", "x", "input_reference", "@"+dot).Print() {
+		t.Error("the same request has two prints")
+	}
+	for _, r := range []*Request{
+		read(t, caps.Videos, `{"model":"m","prompt":"A cat","seconds":5}`), read(t, caps.VideoEdits, `{"model":"m","prompt":"A cat","video":{"id":"video_1"}}`),
+		read(t, caps.VideoEdits, `{"model":"m","prompt":"A cat","video":{"id":"video_2"}}`), read(t, caps.VideoExtensions, `{"model":"m","prompt":"A cat","video":{"id":"video_1"}}`),
+	} {
+		for _, o := range same {
+			if o.Print() == r.Print() {
+				t.Errorf("%+v looks like another", r)
+			}
+		}
+		same = append(same, r)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/13600k/derby-2/internal/caps"
 	"github.com/13600k/derby-2/internal/dialect"
 	"github.com/13600k/derby-2/internal/fakellm"
+	"github.com/13600k/derby-2/internal/obs"
 	"github.com/13600k/derby-2/internal/store"
 )
 
@@ -183,7 +184,7 @@ func TestTalk(t *testing.T) {
 	if err := p.c.Close(websocket.StatusNormalClosure, ""); err != nil {
 		t.Error(err)
 	}
-	l := g.records()
+	l := g.records(2)
 	if len(l) != 2 {
 		t.Fatalf("%d records", len(l))
 	}
@@ -208,7 +209,7 @@ func TestATalkBeginsWithAMemberThatWorks(t *testing.T) {
 		if got := said(p.until("response.done")); got != "b knows: Hi." || p.res.Header.Get("X-Derby2-Attempts") != "2" {
 			t.Errorf("%s: got %q, headers %v", mode, got, p.res.Header)
 		}
-		if l := g.records(); len(l) != 1 || l[0].Tries != 2 || l[0].Detail.Attempts[0].Class == "" {
+		if l := g.records(1); len(l) != 1 || l[0].Tries != 2 || l[0].Detail.Attempts[0].Class == "" {
 			t.Errorf("%s: got %+v", mode, l[0])
 		}
 	}
@@ -248,9 +249,10 @@ func TestATalkThatCannotBegin(t *testing.T) {
 		f.Set("", fakellm.Overloaded)
 	}
 	refused("?model=voice", nil, 503, "No member of")
-	if l := g.records(); l[len(l)-1].Status != 503 || l[len(l)-1].Tries != 2 || l[len(l)-1].API != "realtime" {
-		t.Errorf("got %+v", l[len(l)-1])
-	}
+	eventually(t, "it is logged", func() bool { // the newest comes first
+		l, _ := g.s.Recorder.List(obs.Filter{})
+		return len(l) > 0 && l[0].Status == 503 && l[0].Tries == 2 && l[0].API == "realtime"
+	})
 }
 
 func TestBrowsersSendTheKeyAsAProtocol(t *testing.T) {
@@ -296,7 +298,7 @@ func TestATalkGoesOnElsewhere(t *testing.T) {
 		if l := p.types(); count(l, "response.created") != replies || count(l, "conversation.item.deleted") != gone || slices.Contains(l, "session.created") || slices.Contains(l, "error") {
 			t.Errorf("%s: the agent saw %v", x.mode, l)
 		}
-		l := g.records()
+		l := g.records(1 + replies)
 		if len(l) != 1+replies {
 			t.Fatalf("%s: %d records", x.mode, len(l))
 		}
@@ -409,7 +411,7 @@ func TestNobodyIsLeft(t *testing.T) {
 	if last["type"] != "error" || last["error"].(obj)["code"] != "all_members_unavailable" {
 		t.Errorf("got %v", last)
 	}
-	if l := g.records(); len(l) != 1 || l[0].Status != 503 || l[0].Tries < 2 {
+	if l := g.records(1); len(l) != 1 || l[0].Status != 503 || l[0].Tries < 2 {
 		t.Errorf("got %+v", l)
 	}
 }
@@ -427,7 +429,7 @@ func TestAFailureThatNobodyElseCanMakeGood(t *testing.T) {
 	if got := said(p.until("response.done")); got != "a knows: Hi." || len(g.fakes[0].Heard()) != 3 {
 		t.Errorf("got %q after %d events", got, len(g.fakes[0].Heard()))
 	}
-	if l := g.records(); len(l) != 2 || l[0].Class != "server_error" || l[1].Class != "" {
+	if l := g.records(2); len(l) != 2 || l[0].Class != "server_error" || l[1].Class != "" {
 		t.Errorf("got %+v", l)
 	}
 }
@@ -538,7 +540,9 @@ func TestLoopsInATalk(t *testing.T) {
 		p.send(`{"type":"session.update","session":{"type":"realtime","tools":[{"type":"function","name":"look","parameters":{}}]}}`)
 		g.fakes[0].Set("", fakellm.Tool)
 		var stopped obj
+		asked := 0
 		for range 10 { // the fake speaks after every call
+			asked++
 			p.send(reply)
 			ev := p.next()
 			for ev["type"] != "response.done" && ev["type"] != "error" {
@@ -565,7 +569,7 @@ func TestLoopsInATalk(t *testing.T) {
 			t.Errorf("%s: noted %v", act, noted)
 		}
 		_ = p.c.CloseNow()
-		if l := g.records(); act != store.LoopStop && !slices.Contains(l[len(l)-1].Flags, "loop") || act == store.LoopStop && l[len(l)-1].Class != "loop" {
+		if l := g.records(asked); act != store.LoopStop && !slices.Contains(l[len(l)-1].Flags, "loop") || act == store.LoopStop && l[len(l)-1].Class != "loop" {
 			t.Errorf("%s: got %+v", act, l[len(l)-1])
 		}
 	}
@@ -642,7 +646,7 @@ func TestATalkInWhichNothingIsSaid(t *testing.T) {
 	if code := p.hangup(); code != 1000 || p.seen[len(p.seen)-1]["error"].(obj)["code"] != "session_expired" {
 		t.Errorf("closed with %d after %v", code, p.seen)
 	}
-	if l := g.records(); len(l) != 0 {
+	if l := g.records(0); len(l) != 0 {
 		t.Errorf("logged %+v", l[0])
 	}
 }

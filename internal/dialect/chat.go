@@ -1122,6 +1122,9 @@ func openAIErrorOut(e *APIError) obj {
 			code = e.Code
 		}
 	}
+	if e.Code == OutcomeUnknown {
+		code = e.Code
+	}
 	return obj{"message": e.Message, "type": kind, "param": nil, "code": code}
 }
 

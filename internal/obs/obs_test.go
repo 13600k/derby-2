@@ -83,6 +83,54 @@ func TestRecordsAreKept(t *testing.T) {
 	}
 }
 
+// TestALogEntryThatIsCompletedLater is about videos, which take longer than the
+// request for them.
+func TestALogEntryThatIsCompletedLater(t *testing.T) {
+	got := make(chan string, 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- string(b)
+	}))
+	defer srv.Close()
+	r, st, _ := setup(t)
+	if err := st.Update("test", "x", "", func(e *store.Edit) error { e.Settings.OTLPEndpoint = srv.URL; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	go r.Run(ctx)
+	a := sample("film")
+	a.Stop, a.Cost, a.Model = Running, 0, "movies"
+	r.Record(a)
+	for l := []*Record(nil); len(l) == 0; time.Sleep(10 * time.Millisecond) {
+		l, _ = r.List(Filter{})
+	}
+	r.Finish("film", "movies", "B", "", 0.4, func(x *Record) { x.Stop, x.Cost, x.DurationMS = "", 0.4, 90_000 })
+	r.Finish("long-gone", "movies", "B", "server_error", 0, func(x *Record) { t.Error("there is nothing to change") })
+	stop()
+	r.Wait()
+	if l, err := r.List(Filter{}); err != nil || len(l) != 1 || l[0].Cost != 0.4 || l[0].Stop != "" || l[0].DurationMS != 90_000 || len(l[0].Detail.Attempts) != 2 {
+		t.Errorf("%v %+v", err, l)
+	}
+	if u, _ := r.Use(); u["k"].Cost != 0.4 {
+		t.Errorf("a restart would forget what the key has spent: %+v", u)
+	}
+	var b bytes.Buffer
+	r.Metrics.Write(&b, nil)
+	for _, want := range []string{`derby2_videos_total{model="movies",member="B",outcome="ok"} 1`, `derby2_videos_total{model="movies",member="B",outcome="server_error"} 1`, `derby2_cost_dollars_total{model="movies",member="B"} 0.4`, `derby2_requests_total{model="movies",api="messages",outcome="ok"} 1`} {
+		if !strings.Contains(b.String(), want+"\n") {
+			t.Errorf("missing %s in\n%s", want, b.String())
+		}
+	}
+	select {
+	case sent := <-got:
+		if !strings.Contains(sent, "0.4") {
+			t.Errorf("exported before it was complete: %s", sent)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("it was never exported")
+	}
+}
+
 func TestABrokenDatabaseNeverBlocks(t *testing.T) {
 	r, st, _ := setup(t)
 	st.Close()

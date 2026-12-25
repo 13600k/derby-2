@@ -87,6 +87,19 @@ func (m *Metrics) add(r *Record) {
 	}
 }
 
+// finish counts a video that is done, or has failed.
+func (m *Metrics) finish(model, member, class string, cost float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if class == "" {
+		class = "ok"
+	}
+	m.inc("derby2_videos_total", labels("model", model, "member", member, "outcome", class), 1)
+	if cost > 0 {
+		m.inc("derby2_cost_dollars_total", labels("model", model, "member", member), cost)
+	}
+}
+
 func keys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

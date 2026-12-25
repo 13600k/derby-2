@@ -26,7 +26,7 @@ type Print struct {
 // Known reports whether the server told enough to be compared.
 func (p Print) Known() bool { return p.File != "" && p.Build != "" && p.Bytes > 0 && p.Params > 0 }
 
-func root(e *store.Endpoint) string {
+func rootOf(e *store.Endpoint) string {
 	return strings.TrimSuffix(strings.TrimRight(e.BaseURL, "/"), "/v1")
 }
 
@@ -46,7 +46,7 @@ func (c *Client) Llama(ctx context.Context, e *store.Endpoint) (Print, int, erro
 			} `json:"meta"`
 		} `json:"data"`
 	}
-	for addr, into := range map[string]any{root(e) + "/props": &props, root(e) + "/v1/models": &list} {
+	for addr, into := range map[string]any{rootOf(e) + "/props": &props, rootOf(e) + "/v1/models": &list} {
 		status, _, body, err := c.get(ctx, e, c.secret(e.ID), addr)
 		if err != nil {
 			return Print{}, 0, err
@@ -68,7 +68,7 @@ func (c *Client) Llama(ctx context.Context, e *store.Endpoint) (Print, int, erro
 // Held returns how many tokens each slot of a llama.cpp server holds. A server
 // that was restarted holds none.
 func (c *Client) Held(ctx context.Context, e *store.Endpoint) ([]int, error) {
-	status, _, body, err := c.get(ctx, e, c.secret(e.ID), root(e)+"/slots")
+	status, _, body, err := c.get(ctx, e, c.secret(e.ID), rootOf(e)+"/slots")
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (c *Client) Slot(ctx context.Context, e *store.Endpoint, slot int, action, 
 	if err != nil {
 		return 0, 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", root(e)+"/slots/"+strconv.Itoa(slot)+"?action="+action, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", rootOf(e)+"/slots/"+strconv.Itoa(slot)+"?action="+action, bytes.NewReader(body))
 	if err != nil {
 		return 0, 0, err
 	}

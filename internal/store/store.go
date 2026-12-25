@@ -46,6 +46,12 @@ CREATE INDEX IF NOT EXISTS requests_session ON requests (session, at);
 CREATE INDEX IF NOT EXISTS requests_key ON requests (key_id, at);
 CREATE TABLE IF NOT EXISTS prompts (request_id TEXT PRIMARY KEY, at INTEGER NOT NULL, body BLOB NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS prompts_at ON prompts (at);
+CREATE TABLE IF NOT EXISTS videos (
+  id TEXT PRIMARY KEY, key_id TEXT NOT NULL, once TEXT NOT NULL, print TEXT NOT NULL,
+  at INTEGER NOT NULL, ended INTEGER NOT NULL, deleted INTEGER NOT NULL, body BLOB NOT NULL) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS videos_once ON videos (key_id, once) WHERE once<>'';
+CREATE INDEX IF NOT EXISTS videos_key ON videos (key_id, at);
+CREATE INDEX IF NOT EXISTS videos_running ON videos (at) WHERE ended=0;
 `
 
 // ErrWrongKey means the data was written with a different master key.
@@ -357,7 +363,8 @@ func (s *Store) Prune() error {
 	_, a := s.db.Exec(`DELETE FROM replies WHERE expires<?`, now.UnixMilli())
 	_, b := s.db.Exec(`DELETE FROM requests WHERE at<?`, old)
 	_, c := s.db.Exec(`DELETE FROM prompts WHERE at<?`, old)
-	return errors.Join(a, b, c)
+	_, d := s.db.Exec(`DELETE FROM videos WHERE ended>0 AND ended<?`, now.AddDate(0, 0, -VideoDays).UnixMilli())
+	return errors.Join(a, b, c, d)
 }
 
 // DB is for the request log, which has its own queries.

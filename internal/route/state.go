@@ -131,7 +131,8 @@ func (s *State) resting(c *candidate) *health {
 }
 
 // testable reports whether the router may test a member by itself. It can't use
-// another person's login, and pictures cost money.
+// another person's login, and pictures cost money. Nothing is made to test a
+// video model.
 func (c *candidate) testable() bool {
 	return c.login == "" && (c.model == nil || c.model.Type != caps.Image)
 }

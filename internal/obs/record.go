@@ -32,7 +32,7 @@ type Record struct {
 	Member     string    `json:"member"` // the member that answered, or was tried last
 	Status     int       `json:"status"`
 	Class      string    `json:"class"` // the failure, empty when it worked
-	Stop       string    `json:"stop"`
+	Stop       string    `json:"stop"`  // why a reply ended; Running for a video in the making
 	DurationMS int64     `json:"duration_ms"`
 	FirstMS    int64     `json:"first_token_ms"`
 	Input      int       `json:"input"`
@@ -62,7 +62,7 @@ type Detail struct {
 // records, never requests.
 type Recorder struct {
 	st      *store.Store
-	queue   chan *Record
+	queue   chan entry
 	dropped atomic.Int64
 	Metrics *Metrics
 	otlp    *exporter
@@ -73,17 +73,43 @@ type Recorder struct {
 }
 
 func NewRecorder(st *store.Store, version string) *Recorder {
-	return &Recorder{st: st, queue: make(chan *Record, 4096), Metrics: newMetrics(), otlp: newExporter(version), subs: map[chan *Record]bool{}, done: make(chan struct{})}
+	return &Recorder{st: st, queue: make(chan entry, 4096), Metrics: newMetrics(), otlp: newExporter(version), subs: map[chan *Record]bool{}, done: make(chan struct{})}
+}
+
+// Running is the Stop of a request whose video is still being made.
+const Running = "running"
+
+// entry is a new record, or a change to the one with an ID.
+type entry struct {
+	rec    *Record
+	id     string
+	change func(*Record)
+}
+
+func (r *Recorder) put(x entry) {
+	select {
+	case r.queue <- x:
+	default:
+		r.dropped.Add(1)
+	}
 }
 
 // Record takes a finished request. It never blocks.
 func (r *Recorder) Record(rec *Record) {
 	r.Metrics.add(rec)
-	select {
-	case r.queue <- rec:
-	default:
-		r.dropped.Add(1)
-	}
+	r.put(entry{rec: rec})
+	r.show(rec)
+}
+
+// Finish completes the record of a video that took longer than its request.
+// change must not do more than fill in the record.
+func (r *Recorder) Finish(id, model, member string, class string, cost float64, change func(*Record)) {
+	r.Metrics.finish(model, member, class, cost)
+	r.put(entry{id: id, change: change})
+}
+
+// show passes a record to everyone who watches.
+func (r *Recorder) show(rec *Record) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for ch := range r.subs {
@@ -115,16 +141,17 @@ func (r *Recorder) Run(ctx context.Context) {
 	defer close(r.done)
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
-	var batch []*Record
+	var batch []entry
 	flush := func() {
 		if len(batch) == 0 {
 			return
 		}
-		if err := r.save(batch); err != nil {
+		done, err := r.save(batch)
+		if err != nil {
 			r.dropped.Add(int64(len(batch)))
 			slog.Error("request records were lost", "count", len(batch), "error", err)
 		}
-		r.otlp.send(r.st.Snapshot().Settings.OTLPEndpoint, batch)
+		r.otlp.send(r.st.Snapshot().Settings.OTLPEndpoint, done)
 		batch = nil
 	}
 	for {
@@ -154,29 +181,59 @@ func (r *Recorder) Run(ctx context.Context) {
 // Wait returns once Run has written everything.
 func (r *Recorder) Wait() { <-r.done }
 
-func (r *Recorder) save(batch []*Record) error {
+// save writes a batch and returns the records that are complete now.
+func (r *Recorder) save(batch []entry) (done []*Record, err error) {
+	for _, e := range batch {
+		if e.rec != nil && e.rec.Stop != Running {
+			done = append(done, e.rec)
+		}
+	}
 	tx, err := r.st.DB().Begin()
 	if err != nil {
-		return err
+		return done, err
 	}
 	defer tx.Rollback()
-	for _, x := range batch {
+	var changed []*Record
+	for _, e := range batch {
+		x := e.rec
+		if x == nil {
+			rows, err := tx.Query(`SELECT `+columns+` FROM requests WHERE id=?`, e.id)
+			if err != nil {
+				return done, err
+			}
+			l, err := scan(rows)
+			if err != nil {
+				return done, err
+			}
+			if len(l) == 0 { // its time in the log is over
+				continue
+			}
+			x = l[0]
+			e.change(x)
+			changed = append(changed, x)
+		}
 		detail, err := json.Marshal(x.Detail)
 		if err != nil {
-			return err
+			return done, err
 		}
 		if _, err := tx.Exec(`INSERT OR REPLACE INTO requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			x.ID, x.At.UnixMilli(), x.KeyID, x.Model, x.API, x.Session, x.Agent, x.Parent, x.Client, x.Member, x.Status, x.Class, x.Stop,
 			x.DurationMS, x.FirstMS, x.Input, x.CacheRead, x.CacheWrite, x.Output, x.Reasoning, x.Cost, x.Tries, strings.Join(x.Flags, " "), detail); err != nil {
-			return err
+			return done, err
 		}
 		if x.Prompt != nil {
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO prompts VALUES (?,?,?)`, x.ID, x.At.UnixMilli(), r.st.Box.Seal("prompt "+x.ID, x.Prompt)); err != nil {
-				return err
+				return done, err
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return done, err
+	}
+	for _, x := range changed {
+		r.show(x)
+	}
+	return append(done, changed...), nil
 }
 
 // Filter narrows a list of requests. Empty fields match everything.

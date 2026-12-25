@@ -168,7 +168,7 @@ func (s *State) pick(j *Job, all []*candidate, skip map[string]bool) *candidate 
 		return float64(s.at(target(c.e, c.m)).active) / float64(max(c.m.Room(), 1))
 	}
 	price := func(c *candidate) float64 { // agents read far more than they write
-		for _, k := range []string{"price_image", "price_minute", "price_characters", "price_search"} {
+		for _, k := range []string{"price_image", "price_second", "price_minute", "price_characters", "price_search"} {
 			if v, ok := c.caps.Num(k); ok {
 				return v
 			}

@@ -1,7 +1,9 @@
 package media
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -107,6 +109,17 @@ func (r *Request) HasFilm() bool { return r.pick("video") != nil }
 // Film adds the video to work on, which the router has fetched.
 func (r *Request) Film(f File) {
 	r.parts = append(r.parts, part{name: "video", file: "video.mp4", kind: f.Type, data: f.Data})
+}
+
+// Print stands for everything in the request, so that a repeated one can be
+// recognised.
+func (r *Request) Print() string {
+	h := sha256.New()
+	for _, p := range append([]part{{name: string(r.Service)}, {name: "source", data: []byte(r.Source)}}, r.parts...) {
+		fmt.Fprintf(h, "%q %q %d ", p.name, p.link, len(p.data))
+		h.Write(p.data)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // sound is "true" or "false" if the agent said whether it wants any.
@@ -411,14 +424,17 @@ func ClipFile(kind, id string) Door {
 	return Door{"GET", "/videos/" + at(id) + "/content", false}
 }
 
-// ClipEnd is how to stop a job. It is empty if the member has no way to do it.
-func ClipEnd(kind, id string) Door {
-	switch kind {
-	case "openrouter", "xai":
+// ClipEnd is how to stop a job, or to delete a finished one. It is empty if the
+// member has no way to do it.
+func ClipEnd(kind, id string, done bool) Door {
+	switch {
+	case kind == "openrouter" || kind == "xai" || kind == "sdcpp" && done:
 		return Door{}
-	case "gemini":
+	case kind == "gemini" && done:
+		return Door{"DELETE", "/interactions/" + at(id), false}
+	case kind == "gemini":
 		return Door{"POST", "/interactions/" + at(id) + "/cancel", false}
-	case "sdcpp":
+	case kind == "sdcpp":
 		return Door{"POST", "/sdcpp/v1/jobs/" + at(id) + "/cancel", true}
 	}
 	return Door{"DELETE", "/videos/" + at(id), false}

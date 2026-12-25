@@ -143,7 +143,7 @@ func TestOldEndpointsAreLookedAt(t *testing.T) {
 	if err := g.s.Catalog.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := g.s.Store.Snapshot().Endpoints[0].Services; len(got) != len(caps.Relayed)+1 {
+	if got := g.s.Store.Snapshot().Endpoints[0].Services; len(got) != len(caps.Services) {
 		t.Errorf("got %v", got)
 	}
 }

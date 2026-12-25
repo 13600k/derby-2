@@ -83,8 +83,8 @@ In `internal/media`, not in a package of its own, because it needs the same form
 
 ### Task 5: Video jobs (`internal/route/videos.go`, `internal/api/videos.go`, `internal/store`)
 
-- [ ] Tests: failover only when certain, idempotency, restart, a member that forgets a job, edits on another member, foreign keys, cost and log once; review focus 3 and 4.
-- [ ] Implement, commit.
+- [x] Tests: failover only when certain, idempotency, restart, a member that forgets a job, edits on another member, foreign keys, cost and log once; review focus 3 and 4.
+- [x] Implement, commit.
 
 ### Task 6: Finding out, listing, documentation
 

@@ -69,10 +69,14 @@ func (e *Engine) Relay(ctx context.Context, j *Job) *Result {
 // open them.
 func (x *relay) fetch(ctx context.Context) *dialect.APIError {
 	var files []media.File
+	most, what := int64(maxPicture), "An image"
+	if s := x.j.Media.Service; s == caps.VideoEdits || s == caps.VideoExtensions {
+		most, what = upstream.MaxFilm, "A"
+	}
 	for _, link := range x.j.Media.Links() {
-		kind, data, err := x.e.Fetcher.Fetch(ctx, link, maxPicture)
+		kind, data, err := x.e.Fetcher.Fetch(ctx, link, most)
 		if err != nil {
-			return &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Message: "An image link could not be opened: " + err.Error() + "."}
+			return &dialect.APIError{Class: dialect.BadRequest, Status: 400, Type: "invalid_request_error", Message: what + " link could not be opened: " + err.Error() + "."}
 		}
 		files = append(files, media.File{Type: kind, Data: data})
 	}
@@ -147,7 +151,9 @@ func (x *relay) run(ctx context.Context) {
 		}
 		clock := x.e.State.now()
 		fail, gone := x.try(ctx, c)
-		x.e.State.release(c)
+		if res.Take == nil {
+			x.e.State.release(c)
+		}
 		if gone {
 			res.Gone = true
 			return
@@ -159,7 +165,7 @@ func (x *relay) run(ctx context.Context) {
 		if fail.Class.FailOver() {
 			x.e.State.Fail(c, fail, clock)
 		}
-		if last = fail; res.Opened || fail.Class == dialect.Policy {
+		if last = fail; res.Opened || res.Unclear || fail.Class == dialect.Policy {
 			res.Err = fail
 			return
 		}
@@ -228,9 +234,12 @@ func (x *relay) try(ctx context.Context, c *candidate) (fail *dialect.APIError, 
 		start := time.Now()
 		x.first = 0
 		x.res.Info = Info{Member: c.name(), Attempts: len(x.res.Attempts) + 1}
-		if r.Service == caps.Embeddings {
+		switch {
+		case r.Service == caps.Embeddings:
 			fail = x.embed(ctx, c)
-		} else {
+		case x.j.Model.Type == caps.Video:
+			fail = x.film(ctx, c)
+		default:
 			fail = x.once(ctx, c)
 		}
 		if fail != nil && fail.Code == unsupported {
@@ -246,7 +255,7 @@ func (x *relay) try(ctx context.Context, c *candidate) (fail *dialect.APIError, 
 		if x.first > 0 {
 			x.res.First = start.Sub(x.began) + x.first
 		}
-		if gone || fail == nil || x.res.Opened || again > 5 || !x.learn(c, fail) {
+		if gone || fail == nil || x.res.Opened || x.res.Unclear || again > 5 || !x.learn(c, fail) {
 			return fail, gone
 		}
 	}
@@ -272,7 +281,11 @@ func (x *relay) learn(c *candidate, fail *dialect.APIError) bool {
 }
 
 func (x *relay) target(c *candidate) media.Target {
-	return media.Target{Kind: c.e.Kind, Model: c.m.Model, NoLinks: c.kind.FetchMedia, Audio: x.audio,
+	source := ""
+	if s := x.j.Source; s != nil && s.Endpoint == c.e.ID && s.Native == c.m.Model && media.TakesOwn(c.e.Kind) {
+		source = s.Remote
+	}
+	return media.Target{Kind: c.e.Kind, Model: c.m.Model, NoLinks: c.kind.FetchMedia, Audio: x.audio, Source: source,
 		Learned: append(slices.Clone(c.m.Rejects), x.e.State.learned(c.e, c.m, dialect.Format(x.j.Media.Service))...)}
 }
 
