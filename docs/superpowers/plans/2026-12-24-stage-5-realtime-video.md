@@ -60,13 +60,13 @@ llama.cpp build 13642 with LFM3-Audio 2B (Q4_0), in a temporary container.
 
 `caps.Realtime` with service `realtime` (`GET /v1/realtime`), `caps.Video` with `videos`, `video_edits`, `video_extensions`. New fields: `turn_detection`, `live_audio_formats`, `price_audio_input`, `price_audio_output`, `video_from_image`, `video_edits`, `video_extensions`, `video_sizes`, `max_seconds`, `sound`, `price_second`. Timers for realtime: first output 30 s, gap 30 s.
 
-- [ ] Tests: paths and methods, merge, detection of a realtime service without opening a session, facts per kind.
-- [ ] Implement, commit.
+- [x] Tests: paths and methods, merge, detection of a realtime service without opening a session, facts per kind.
+- [x] Implement, commit.
 
 ### Task 2: What a conversation is made of (`internal/realtime`)
 
-- [ ] Tests: settings merged only once accepted, items in order, recordings by turn detection and by commit, transcripts replacing recordings, truncation, deletion, both ways of restoring, IDs that are too long, every finding of the table above.
-- [ ] Implement, fuzz the event readers, commit.
+- [x] Tests: settings merged only once accepted, items in order, recordings by turn detection and by commit, transcripts replacing recordings, truncation, deletion, both ways of restoring, IDs that are too long, every finding of the table above.
+- [x] Implement, fuzz the event readers, commit.
 
 ### Task 3: Moving it (`internal/route/talk.go`, `internal/api/realtime.go`)
 
