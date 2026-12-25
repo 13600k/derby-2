@@ -499,6 +499,10 @@ func encodeRespTurn(r *Request, o EncodeOptions, t Turn, lost *drops) ([]any, er
 				lost.add("earlier reasoning")
 				continue
 			}
+			if token == inText {
+				parts = append(parts, obj{"type": part, "text": thinkSection(text)})
+				continue
+			}
 			if own, ok := tokenJSON(token, '{'); ok { // the member's own item
 				out = append(out, own)
 				continue

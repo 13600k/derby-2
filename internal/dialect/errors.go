@@ -152,11 +152,38 @@ func parseError(body []byte) (e errorBody) {
 	case inner.Kind() == '"':
 		_ = unmarshal(inner, &e.Message)
 	case !isNull(outer.Detail):
-		e.Message = strings.Trim(compact(outer.Detail), `"`)
+		e.Message = detailText(outer.Detail)
 	default:
 		_ = unmarshal(raw, &e)
 	}
 	return e
+}
+
+// detailText reads a list of faults the way FastAPI writes it. Each of them also
+// quotes the input, which may be the user's words and doesn't belong in a log.
+func detailText(raw jsontext.Value) string {
+	var text string
+	var faults []struct {
+		At  []jsontext.Value `json:"loc"`
+		Msg string           `json:"msg"`
+	}
+	switch {
+	case raw.Kind() == '"' && unmarshal(raw, &text) == nil:
+		return text
+	case raw.Kind() != '[' || unmarshal(raw, &faults) != nil:
+		return strings.Trim(compact(raw), `"`)
+	}
+	var out []string
+	for _, f := range faults {
+		var at []string
+		for _, p := range f.At {
+			if p := strings.Trim(string(p), `"`); p != "body" {
+				at = append(at, p)
+			}
+		}
+		out = append(out, strings.TrimPrefix(strings.Join(at, ".")+": "+f.Msg, ": "))
+	}
+	return strings.Join(out, "; ")
 }
 
 var typeStatus = map[string]int{

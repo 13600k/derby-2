@@ -54,7 +54,7 @@
 
 ### Task 4: Replies with reasoning inside the text (`internal/dialect/chat.go`)
 
-- [ ] Tests: Mistral's list-shaped content, streamed and whole, in the decoder, the aggregator and earlier messages, and back in Mistral's own form. `<think>` at the start of an own server's reply, split anywhere across pieces; in the middle of a text it stays text.
+- [x] Tests: Mistral's list-shaped content, streamed and whole, in the decoder, the aggregator and earlier messages, and back in Mistral's own form. `<think>` at the start of an own server's reply, split anywhere across pieces; in the middle of a text it stays text.
 
 ### Task 5: Finding a reply again (`internal/session/recall.go`)
 

@@ -42,6 +42,7 @@ const (
 	RefuseTool  = "refuse-after-tool" // a whole tool call, then a refusal
 	Tool        = "tool"              // calls the first tool offered
 	Think       = "think"             // reasons, then answers
+	ThinkTool   = "think-tool"        // reasons, then calls the first tool offered
 	SilentThink = "silent-think"      // starts reasoning, then waits to be released
 	Long        = "long"              // many pieces of text, Delay apart
 )
@@ -54,12 +55,16 @@ type Options struct {
 	// Cuts makes it act like Ollama: a conversation that doesn't fit loses its
 	// oldest messages in the Chat and Messages APIs, without a word. Only the
 	// Responses API refuses it.
-	Cuts   bool
-	Rule   Rule   // when set, it refuses what breaks the rule
-	Bare   bool   // refusals have no "error" around them, like Mistral's
-	Llama  *Llama // when set, it also acts like a llama.cpp server with slots
-	Others Others // for the APIs beside those for language models
-	Voice  Voice  // for realtime sessions
+	Cuts bool
+	Rule Rule // when set, it refuses what breaks the rule
+	Bare bool // refusals have no "error" around them, like Mistral's
+	// Reasons says where it puts its reasoning: "reasoning" or, by default,
+	// "reasoning_content" in the Chat API, "content" for a list the way Mistral
+	// does it, "inline" for a <think> section at the start of the text.
+	Reasons string
+	Llama   *Llama // when set, it also acts like a llama.cpp server with slots
+	Others  Others // for the APIs beside those for language models
+	Voice   Voice  // for realtime sessions
 }
 
 // Seen is one request the server received.
@@ -392,6 +397,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, format, mode str
 		steps, stop = []step{call}, "refusal"
 	case Think, SilentThink, "thought": // "cut+thought" cuts the text that follows
 		steps = append([]step{{kind: "think", text: []string{"Let me ", "think."}}}, steps...)
+	case ThinkTool:
+		steps, stop = []step{{kind: "think", text: []string{"Let me ", "think."}}, call}, "tool"
 	case Long:
 		steps[0].text = nil
 		for i := range 200 {
@@ -405,7 +412,15 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, format, mode str
 	if cached {
 		read = tokens * 3 / 4
 	}
-	p := &printer{format: format, model: str(in["model"]), in: tokens - read, cached: read}
+	if s.Reasons == "inline" && steps[0].kind == "think" {
+		inline := step{kind: "text", text: []string{"<thi", "nk>\nLet me ", "think.\n</th", "ink>\n\n"}}
+		if steps[1].kind == "text" {
+			inline.text = append(inline.text, steps[1].text...)
+			steps = steps[1:]
+		}
+		steps = append([]step{inline}, steps[1:]...)
+	}
+	p := &printer{format: format, model: str(in["model"]), in: tokens - read, cached: read, reasons: s.Reasons}
 	events := p.all(steps, stop)
 	if with == "thought" {
 		p.half = slices.IndexFunc(events, func(e string) bool { return strings.Contains(e, "Hello ") }) + 1
@@ -505,6 +520,7 @@ type printer struct {
 	in, cached    int
 	seq           int
 	half          int // the event after the first piece of output
+	reasons       string
 }
 
 func (p *printer) data(v any) string { return "data: " + string(js(v)) + "\n\n" }
@@ -557,7 +573,14 @@ func (p *printer) all(steps []step, stop string) []string {
 				case "text":
 					add(chunk(obj{"content": t}, nil))
 				case "think":
-					add(chunk(obj{"reasoning_content": t}, nil))
+					switch p.reasons {
+					case "content":
+						add(chunk(obj{"content": []obj{{"type": "thinking", "thinking": []obj{{"type": "text", "text": t}}}}}, nil))
+					case "reasoning":
+						add(chunk(obj{"reasoning": t}, nil))
+					default:
+						add(chunk(obj{"reasoning_content": t}, nil))
+					}
 				case "tool":
 					c := obj{"index": 0, "function": obj{"arguments": t}}
 					if i == 0 {

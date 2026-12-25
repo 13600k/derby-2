@@ -173,12 +173,13 @@ func (chatCodec) DecodeRequest(body []byte) (*Request, error) {
 			r.addTurn(User, content...)
 		case "assistant":
 			var blocks []Block
-			text := m.ReasoningContent
+			text, place := m.ReasoningContent, ""
 			if text == "" && m.Reasoning.Kind() == '"' {
 				_ = unmarshal(m.Reasoning, &text)
+				place = "reasoning"
 			}
 			if text != "" {
-				blocks = append(blocks, Block{Kind: KindThinking, Thinking: &Thinking{Text: text}})
+				blocks = append(blocks, Block{Kind: KindThinking, Thinking: &Thinking{Text: text, Opaque: place}})
 			}
 			blocks = append(blocks, content...)
 			if m.Refusal != "" {
@@ -295,10 +296,9 @@ func decodeChatContent(raw jsontext.Value, lost *drops) ([]Block, error) {
 		return []Block{{Kind: KindText, Text: s}}, nil
 	}
 	var parts []struct {
-		Type     string `json:"type"`
-		Text     string `json:"text"`
-		Refusal  string `json:"refusal"`
-		ImageURL *struct {
+		contentPart `json:",embed"`
+		Refusal     string `json:"refusal"`
+		ImageURL    *struct {
 			URL    string `json:"url"`
 			Detail string `json:"detail"`
 		} `json:"image_url"`
@@ -324,6 +324,8 @@ func decodeChatContent(raw jsontext.Value, lost *drops) ([]Block, error) {
 			b.Kind, b.Text = KindText, p.Text
 		case p.Type == "refusal":
 			b.Kind, b.Text = KindRefusal, p.Refusal
+		case p.Type == "thinking":
+			b.Kind, b.Thinking = KindThinking, &Thinking{Text: p.thought(), Opaque: inContent}
 		case p.ImageURL != nil:
 			b.Kind, b.Media = KindImage, mediaFromURL(p.ImageURL.URL)
 			b.Media.Detail = p.ImageURL.Detail
@@ -547,24 +549,26 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 		return append(messages, obj{"role": "system", "content": joinText(t.Blocks)}), nil
 	case Assistant:
 		m := obj{"role": "assistant", "content": nil}
-		if text := joinText(t.Blocks); text != "" {
-			m["content"] = text
-		}
-		var calls []obj
+		text, before := joinText(t.Blocks), ""
+		var calls, parts []obj
 		for _, b := range t.Blocks {
 			switch b.Kind {
 			case KindThinking:
-				text, token, _, ok := o.reasoning(r, Chat, b.Thinking)
+				thought, token, _, ok := o.reasoning(r, Chat, b.Thinking)
 				details, own := tokenJSON(token, '[')
 				switch {
-				case !ok:
+				case ok && token == inContent:
+					parts = append(parts, thoughtPart(thought))
+				case ok && token == inText:
+					before += thinkSection(thought)
+				case !ok || !o.accepts("messages.reasoning"):
 					lost.add("earlier reasoning")
 				case own:
 					m["reasoning_details"] = details
 				case token == "reasoning":
-					m["reasoning"] = text
+					m["reasoning"] = thought
 				default:
-					m["reasoning_content"] = text
+					m["reasoning_content"] = thought
 				}
 			case KindToolCall:
 				args := ValidArgs(b.Call.Args)
@@ -578,8 +582,17 @@ func encodeChatTurn(messages []obj, r *Request, o EncodeOptions, t Turn, lost *d
 		if len(calls) > 0 {
 			m["tool_calls"] = calls
 		}
-		if m["content"] == nil && len(calls) == 0 {
-			return messages, nil // only reasoning was left, and it was dropped
+		if text == "" && len(calls) == 0 {
+			return messages, nil // only reasoning was left
+		}
+		if text = before + text; text != "" {
+			m["content"] = text
+		}
+		if len(parts) > 0 {
+			if text != "" {
+				parts = append(parts, obj{"type": "text", "text": text})
+			}
+			m["content"] = parts
 		}
 		return append(messages, m), nil
 	}
@@ -827,6 +840,18 @@ func (d *chatDecoder) Decode(s SSE) ([]Event, error) {
 				return nil, err
 			}
 			out = d.text(out, KindText, text)
+		} else if x.Content.Kind() == '[' {
+			var parts []contentPart
+			if err := unmarshal(x.Content, &parts); err != nil {
+				return nil, err
+			}
+			for _, p := range parts {
+				if t := p.thought(); t != "" {
+					d.field = inContent
+					out = d.text(out, KindThinking, t)
+				}
+				out = d.text(out, KindText, p.Text)
+			}
 		}
 		if x.Refusal != "" {
 			d.refused = true

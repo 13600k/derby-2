@@ -65,7 +65,7 @@ var Kinds = []Kind{
 	{ID: "openrouter", Name: "OpenRouter", BaseURL: "https://openrouter.ai/api/v1", Formats: []dialect.Format{chat, messages, responses}, Services: []caps.Service{caps.Embeddings, caps.Transcriptions, caps.Speaking, caps.Images, caps.Videos, caps.VideoEdits, caps.VideoExtensions}, Auth: "bearer", Directory: "openrouter", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
 	{ID: "xai", Name: "xAI", BaseURL: "https://api.x.ai/v1", Formats: []dialect.Format{responses, chat}, Services: []caps.Service{caps.Images, caps.ImageEdits, caps.Realtime, caps.Videos, caps.VideoEdits, caps.VideoExtensions}, Auth: "bearer", Directory: "xai", Quiet: true, CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
 	{ID: "deepseek", Name: "DeepSeek", BaseURL: "https://api.deepseek.com/v1", Formats: []dialect.Format{chat}, Auth: "bearer", Directory: "deepseek", CacheTTL: time.Hour},
-	{ID: "mistral", Name: "Mistral", BaseURL: "https://api.mistral.ai/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Transcriptions}, Auth: "bearer", Directory: "mistral", CacheTTL: 5 * time.Minute, Rejects: map[dialect.Format][]string{chat: {"stream_options", "tool_ids"}}},
+	{ID: "mistral", Name: "Mistral", BaseURL: "https://api.mistral.ai/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Transcriptions}, Auth: "bearer", Directory: "mistral", CacheTTL: 5 * time.Minute, Rejects: map[dialect.Format][]string{chat: {"stream_options", "tool_ids", "messages.reasoning"}}},
 	{ID: "groq", Name: "Groq", BaseURL: "https://api.groq.com/openai/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Transcriptions, caps.Translations, caps.Speaking}, Auth: "bearer", Directory: "groq", CacheTTL: 5 * time.Minute},
 	{ID: "together", Name: "Together AI", BaseURL: "https://api.together.xyz/v1", Formats: []dialect.Format{chat}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations, caps.Speaking, caps.Images}, Auth: "bearer", Directory: "togetherai", CacheTTL: 5 * time.Minute},
 	{ID: "fireworks", Name: "Fireworks", BaseURL: "https://api.fireworks.ai/inference/v1", Formats: []dialect.Format{chat, responses, messages}, Services: []caps.Service{caps.Embeddings, caps.Reranking, caps.Transcriptions, caps.Translations}, Auth: "bearer", Directory: "fireworks-ai", CacheTTL: 5 * time.Minute, Rejects: hostedRejects},
@@ -150,6 +150,7 @@ var rules = []struct {
 }{
 	{"tool_ids", regexp.MustCompile(`tool call id was .* but must be`)},
 	{"tool_ids.plain", regexp.MustCompile(`(tool_use\.id|tool_use_id|tool_calls\[\d+\]\.id|tool_call_id|call_id)\b.*(match pattern|too long)`)},
+	{"messages.reasoning", regexp.MustCompile(`messages.*\b(reasoning|reasoning_content|reasoning_details)\b.*(not permitted|unsupported|unexpected|unrecognized|not allowed)|not allowed.*\b(reasoning|reasoning_content|reasoning_details)\b.*messages`)},
 	{"messages.system", regexp.MustCompile(`system message must be (at the beginning|the first)|unexpected message role|unexpected role 'system'`)},
 	{"messages.order", regexp.MustCompile(`roles must alternate|unexpected role 'user' after role 'tool'`)},
 	{"prefill", regexp.MustCompile(`expected last role user`)},

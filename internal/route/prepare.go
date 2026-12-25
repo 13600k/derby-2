@@ -177,6 +177,12 @@ func (e *Engine) prepare(ctx context.Context, j *Job, c *candidate) (*prepared, 
 			return nil, err
 		}
 	}
+	if slices.Contains(refused, "messages.reasoning") {
+		if body, err = codec.StripReasoning(body, func(string) bool { return false }); err != nil {
+			return nil, err
+		}
+		out.dropped = append(out.dropped, "earlier reasoning")
+	}
 	if body, err = e.ownReasoning(body, c); err != nil {
 		return nil, err
 	}

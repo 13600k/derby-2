@@ -653,6 +653,7 @@ type exchange struct {
 	dec     dialect.StreamDecoder
 	col     dialect.Collector
 	agg     dialect.Aggregator
+	inline  *dialect.Inline // for servers that may leave reasoning in the text
 	fixer   *dialect.Fixer
 	enc     dialect.StreamEncoder
 	meta    dialect.ReplyMeta
@@ -712,6 +713,9 @@ func (x *exchange) begin() {
 	}
 	if !x.p.raw {
 		x.fixer = dialect.NewFixer(x.meta)
+		if x.c.kind.Own {
+			x.inline = &dialect.Inline{}
+		}
 		x.enc = dialect.For(x.j.Format).NewEncoder(x.meta)
 	} else if !r.Stream || x.j.Keep {
 		x.agg = dialect.For(x.c.format).NewAggregator()
@@ -851,6 +855,9 @@ func (x *exchange) broken(msg string) *dialect.APIError {
 func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIError, bool) {
 	commit := false
 	var fail *dialect.APIError
+	if x.inline != nil {
+		evs = x.inline.Split(evs)
+	}
 	if i := slices.IndexFunc(evs, func(e dialect.Event) bool { return e.Kind == dialect.EvError }); i >= 0 && !x.p.raw && x.w.committed {
 		fail, evs = evs[i].Err, evs[:i] // the agent hears of it only if nobody can go on
 	}
@@ -891,6 +898,10 @@ func (x *exchange) take(evs []dialect.Event, raw *dialect.SSE) (*dialect.APIErro
 			x.col.Add(ev)
 		}
 		if raw != nil {
+			if x.c.format == dialect.Chat {
+				ev := dialect.PlainContent(*raw)
+				raw = &ev
+			}
 			if x.agg != nil && len(raw.Data) > 0 {
 				if err := x.agg.Add(*raw); err != nil {
 					return &dialect.APIError{Class: dialect.Server, Status: 502, Type: "api_error", Message: "The member sent something that is not a valid reply."}, false

@@ -85,7 +85,8 @@ func (h *half) extend(r *dialect.Request, to dialect.Origin, sealer *dialect.Sea
 	for _, b := range h.x.col.Blocks {
 		if b.Kind == dialect.KindThinking {
 			// The same model thought this, so the next server may see it.
-			b = dialect.Block{Kind: b.Kind, Thinking: &dialect.Thinking{Opaque: sealer.Seal(dialect.SealedReasoning{Origin: to, Text: b.Thinking.Text})}}
+			own, _ := sealer.Open(b.Thinking.Opaque)
+			b = dialect.Block{Kind: b.Kind, Thinking: &dialect.Thinking{Opaque: sealer.Seal(dialect.SealedReasoning{Origin: to, Text: b.Thinking.Text, Token: dialect.Place(own.Token)})}}
 		}
 		said = append(said, b)
 	}

@@ -576,7 +576,9 @@ func encodeMsgBlocks(r *Request, o EncodeOptions, blocks []Block, lost *drops, h
 				lost.add("earlier reasoning")
 				continue
 			}
-			if redacted {
+			if token == inText {
+				w = obj{"type": "text", "text": thinkSection(text)}
+			} else if redacted {
 				w = obj{"type": "redacted_thinking", "data": token}
 			} else {
 				w = obj{"type": "thinking", "thinking": text, "signature": token}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 )
 
 // Rule looks at a Chat request and refuses it with a status and a message, or
@@ -20,6 +21,12 @@ func (s *Server) breaks(w http.ResponseWriter, format string, in obj) bool {
 		return false
 	}
 	switch {
+	case status == 422: // a field that is not known, and what it held
+		var loc []any
+		for _, p := range strings.Split(msg, ".") {
+			loc = append(loc, p)
+		}
+		reply(w, status, obj{"detail": []obj{{"type": "extra_forbidden", "loc": loc, "msg": "Extra inputs are not permitted", "input": "a secret of the user"}}})
 	case format == messages:
 		reply(w, status, obj{"type": "error", "error": obj{"type": "invalid_request_error", "message": msg}})
 	case s.Bare: // the way Mistral writes errors
@@ -113,8 +120,13 @@ var nine = regexp.MustCompile(`^[a-zA-Z0-9]{9}$`)
 // tokenizer, in their words.
 func MistralRules(ms []map[string]any, _ map[string]any) (int, string) {
 	last, calls := "", map[string]bool{}
-	for _, m := range ms {
+	for i, m := range ms {
 		role := str(m["role"])
+		for _, k := range []string{"reasoning_content", "reasoning", "reasoning_details"} {
+			if _, ok := m[k]; ok {
+				return 422, fmt.Sprintf("body.messages.%d.%s.%s", i, role, k)
+			}
+		}
 		if last == "tool" && role != "tool" && role != "assistant" {
 			return 400, "Unexpected role '" + role + "' after role 'tool'"
 		}
