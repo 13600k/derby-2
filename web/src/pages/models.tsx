@@ -1,41 +1,55 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
-import { call, enc, get, isPlan, known, labelOf, typeOf, typesFor, useAction, useChanges, type Endpoint, type Fact, type Field as CapField, type Film, type Found, type Member, type Model, type Test, type Type, type View } from '../api';
+import { call, enc, get, isPlan, known, labelOf, typeOf, typesFor, useAction, useChanges, type Endpoint, type Fact, type Field as CapField, type Film, type Member, type Model, type Offer, type Test, type Type, type View } from '../api';
 import { adapted, ago, compact, count, formats, moment, ms, num, percent, show, sources } from '../format';
+import { Specs, fieldsOf } from '../specs';
 import { RequestTable } from './traffic';
 import { A, Button, Check, Condition, Confirm, Copy, Dialog, Empty, Field, Icon, Input, NumberInput, Page, Problem, Runner, Runners, Select, ServedBy, go, useShared } from '../ui';
 import type { Request } from '../api';
 
 const idShape = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 
-/** Lists what an endpoint offers, with a filter, and lets you pick one. Given a type, models of that type are shown first. */
-export function Offers({ endpoint, chosen, type, onChoose }: { endpoint: string; chosen: string; type?: Type; onChoose: (id: string, type?: Type) => void }) {
+/** Whether two offers are the same. An endpoint can have one name for models of different types. */
+export const same = (a: Pick<Offer, 'id' | 'type'>, b: Pick<Offer, 'id' | 'type'>) => a.id === b.id && a.type === b.type;
+
+/** What an endpoint offers. Models in use come along even if it doesn't list them, or can't be reached. */
+export function useOffers(endpoint: string, used: Offer[] = []) {
+  const { data, error, isFetching } = useQuery({ queryKey: ['offers', endpoint], queryFn: get<{ models: Offer[] }>(`/endpoints/${endpoint}/models`), enabled: !!endpoint, staleTime: 60_000 });
+  const listed = data?.models ?? [];
+  return { offers: [...listed, ...used.filter((u) => !listed.some((m) => same(m, u)))], error, asking: isFetching && !data };
+}
+
+/**
+ * Lists what an endpoint offers, with a filter, and lets you pick from it. Given a type, models of that type are shown first.
+ * Given the models in use, it is for looking at them, so a name that isn't there can't be picked.
+ */
+export function Offers({ endpoint, chosen, type, used, onChoose }: { endpoint: string; chosen: (id: string, type?: Type) => boolean; type?: Type; used?: Offer[]; onChoose: (id: string, type?: Type) => void }) {
   const { state } = useShared();
   const [filter, setFilter] = useState(''), [every, setEvery] = useState(false);
-  const { data, error, isFetching } = useQuery({ queryKey: ['offers', endpoint], queryFn: get<{ models: Found[] }>(`/endpoints/${endpoint}/models`), enabled: !!endpoint, staleTime: 60_000 });
-  const all = data?.models ?? [];
-  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  const { offers: all, error, asking } = useOffers(endpoint, used);
+  const typed = filter.trim(), words = typed.toLowerCase().split(/\s+/).filter(Boolean);
   const fit = type === undefined ? all : all.filter((m) => m.type === type), few = !every && fit.length > 0 && fit.length < all.length;
   const hits = (few ? fit : all).filter((m) => words.every((w) => m.id.toLowerCase().includes(w) || m.name.toLowerCase().includes(w)));
   return (
     <div className="offers">
-      <Input label="The endpoint’s model" value={filter} onChange={(v) => { setFilter(v); }} placeholder={all.length ? `Search ${count(few ? fit.length : all.length, 'model')}` : 'Type its name'} />
-      {isFetching && !data && <p className="hint">Asking the endpoint for its models.</p>}
-      {error && <p className="hint">The endpoint did not list its models: {error.message} You can type the exact name instead.</p>}
-      <div className="picks" role="group" aria-label="Models">
+      <Input label={used ? 'Its models' : 'The endpoint’s model'} value={filter} onChange={setFilter} placeholder={all.length ? `Search ${count(few ? fit.length : all.length, 'model')}` : used ? '' : 'Type its name'} />
+      {asking && <p className="hint">Asking the endpoint for its models.</p>}
+      {error && <p className="hint">The endpoint did not list its models: {error.message} {!used ? 'You can type the exact name instead.' : used.length > 0 && 'These are the ones in use.'}</p>}
+      <div className={used ? 'picks several' : 'picks'} role="group" aria-label="Models">
         {hits.slice(0, 60).map((m) => {
-          const size = m.reported.context_window?.v;
-          return <button key={m.id} type="button" aria-pressed={m.id === chosen} onClick={() => onChoose(m.id, m.type)}><span className="mono">{m.id}</span>{m.type ? <span className="faint">{typeOf(state, m.type).name}</span> : typeof size === 'number' && <span className="faint num">{compact(size)} context</span>}</button>;
+          const size = m.facts.context_window?.v;
+          return <button key={m.type + ' ' + m.id} type="button" aria-pressed={chosen(m.id, m.type)} onClick={() => onChoose(m.id, m.type)}>{used && <Icon name="check" />}<span className="mono">{m.id}</span>{m.type ? <span className="faint">{typeOf(state, m.type).name}</span> : typeof size === 'number' && <span className="faint num">{compact(size)} context</span>}</button>;
         })}
-        {filter.trim() && !all.some((m) => m.id === filter.trim()) && <button type="button" aria-pressed={chosen === filter.trim()} onClick={() => onChoose(filter.trim())}><span>Use “<span className="mono">{filter.trim()}</span>” as typed</span></button>}
+        {!used && typed && !all.some((m) => m.id === typed) && <button type="button" aria-pressed={chosen(typed)} onClick={() => onChoose(typed)}><span>Use “<span className="mono">{typed}</span>” as typed</span></button>}
       </div>
+      {used && typed && !hits.length && <p className="hint">It has no model with that name.</p>}
       {few && <p className="hint">These look right for this. <Button kind="quiet" onClick={() => setEvery(true)}>Show all {num(all.length)}</Button></p>}
       {hits.length > 60 && <p className="hint">{num(hits.length - 60)} more. Search to narrow the list.</p>}
     </div>
   );
 }
 
-export const newMember = (endpoint_id: string, model: string) => ({ endpoint_id, model, enabled: true });
+const newMember = (endpoint_id: string, model: string) => ({ endpoint_id, model, enabled: true });
 
 function EndpointChoice({ value, only, onChange }: { value: string; only?: Endpoint[]; onChange: (v: string) => void }) {
   const { state } = useShared();
@@ -44,11 +58,11 @@ function EndpointChoice({ value, only, onChange }: { value: string; only?: Endpo
 
 const examples: Record<Type, string> = { '': 'coder', embedding: 'search', rerank: 'ranker', transcription: 'listener', speech: 'voice', image: 'painter', realtime: 'operator', video: 'studio' };
 
-export function NewModel({ onClose, endpoint, offer, guess }: { onClose: () => void; endpoint?: string; offer?: string; guess?: Type }) {
+function NewModel({ onClose }: { onClose: () => void }) {
   const { state } = useShared();
   const { busy, error, setError, run } = useAction();
-  const [typed, setId] = useState<string>(), [ep, setEp] = useState(endpoint ?? state.endpoints[0]?.id ?? ''), [pick, setPick] = useState(offer ?? '');
-  const [wanted, setType] = useState(guess);
+  const [typed, setId] = useState<string>(), [ep, setEp] = useState(state.endpoints[0]?.id ?? ''), [pick, setPick] = useState('');
+  const [wanted, setType] = useState<Type>();
   const served = state.endpoints.find((e) => e.id === ep), plan = isPlan(served), id = typed ?? (plan ? pick : '');
   const types = typesFor(state, served), type = types.find((t) => t.id === wanted)?.id ?? types[0]?.id ?? '';
   if (!state.endpoints.length) return <Dialog title="Make a model" onClose={onClose}><div className="body"><p>A model needs an endpoint that serves it. Add one first.</p></div><footer><A to="/endpoints?add" className="button main">Add endpoint</A></footer></Dialog>;
@@ -63,8 +77,8 @@ export function NewModel({ onClose, endpoint, offer, guess }: { onClose: () => v
       <form onSubmit={submit}><div className="body">
         <Input label="Name your agents will use" value={id} onChange={setId} autoFocus required placeholder={examples[type]} hint={plan ? 'Claude Code asks for Anthropic’s own names, so keep this one. Make a model for each name you use.' : 'Agents send this as the model. You can move it to other endpoints later without telling them.'} />
         <EndpointChoice value={ep} onChange={(v) => { setEp(v); setPick(''); }} />
-        {types.length > 1 && <Select label="What it is for" value={type} onChange={(v) => { setType(v as Type); if (!offer) setPick(''); }} options={types.map((t) => [t.id, t.name])} />}
-        {offer && ep === endpoint ? <p>Served by <span className="mono">{offer}</span>.</p> : <Offers key={ep + type} endpoint={ep} type={type} chosen={pick} onChoose={setPick} />}
+        {types.length > 1 && <Select label="What it is for" value={type} onChange={(v) => { setType(v as Type); setPick(''); }} options={types.map((t) => [t.id, t.name])} />}
+        <Offers key={ep + type} endpoint={ep} type={type} chosen={(m) => m === pick} onChoose={setPick} />
         <Problem>{error}</Problem>
       </div><footer><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={busy}>Make model</Button></footer></form>
     </Dialog>
@@ -75,7 +89,7 @@ export function Models({ add }: { add: boolean }) {
   const { state } = useShared();
   const [adding, setAdding] = useState(add);
   return (
-    <Page title="Models" intro="Each one is a name your agents call, and the endpoints that can answer it." actions={<Button kind="main" onClick={() => setAdding(true)}>Make model</Button>}>
+    <Page title="Models" intro="These are the logical models that derby-2 serves. Each one groups the same real model from one or more endpoints under a name that your agents call." actions={<Button kind="main" onClick={() => setAdding(true)}>Make model</Button>}>
       {adding && <NewModel onClose={() => setAdding(false)} />}
       {!state.models.length ? <Empty title="No models yet"><p>Make one to give your agents something to call.</p></Empty> : (
         <div className="scroll"><table>
@@ -217,6 +231,7 @@ const None = () => <span className="faint">none yet</span>;
 /** The capability table: what is advertised, and which member sets each limit. */
 function Told({ model }: { model: Model }) {
   const { state } = useShared();
+  const qc = useQueryClient();
   const { busy, error, run } = useAction();
   const [out, setOut] = useState<string[]>([]);
   const [all, setAll] = useState(false);
@@ -225,10 +240,6 @@ function Told({ model }: { model: Model }) {
   const now = state.merged[model.id]!, view = leave.length && data ? data : now;
   const name = (m: Member) => state.endpoints.find((e) => e.id === m.endpoint_id)?.name ?? 'Removed';
   const facts = new Map(model.members.map((m) => [m.id, known(m)]));
-  const main = ['context_window', 'max_output_tokens', 'input_modalities', 'tools', 'parallel_tool_calls', 'structured_output', 'reasoning', 'reasoning_efforts', 'prompt_cache', 'price_input', 'price_output'];
-  const info = typeOf(state, model.type), own = model.type ? info.fields.flatMap((k) => state.fields.find((f) => f.key === k) ?? []) : state.fields.filter((f) => info.fields.includes(f.key));
-  const rows = own.filter((f) => model.type || (all || main.includes(f.key)) && (all || now.values[f.key] !== undefined || model.members.some((m) => facts.get(m.id)![f.key])));
-  let group = '';
   const untested = model.members.filter((m) => {
     const e = state.endpoints.find((x) => x.id === m.endpoint_id), s = state.status[m.id];
     if (!m.enabled || isPlan(e)) return false;
@@ -236,35 +247,20 @@ function Told({ model }: { model: Model }) {
   });
   return (
     <section>
-      <div className="heading"><h2>What agents are told</h2>{!model.type && <Button kind="quiet" onClick={() => setAll(!all)}>{all ? 'Show the main ones' : `Show all ${own.length}`}</Button>}</div>
+      <div className="heading"><h2>What agents are told</h2>{!model.type && <Button kind="quiet" onClick={() => setAll(!all)}>{all ? 'Show the main ones' : `Show all ${fieldsOf(state, model.type).length}`}</Button>}</div>
       <p className="hint">Only what holds for every member is advertised{model.window === 'largest' && ', except for the context window'}. Untick a member to see what would change without it. Nothing is saved.</p>
       {untested.length > 0 && <p className="ask"><span>{busy ? 'Testing. Small servers can take a minute.' : model.type ? `${untested.map(name).join(', ')} ${untested.length === 1 ? 'has' : 'have'} not answered anything yet.${model.type === 'image' ? ' A test makes one picture each, which providers charge for.' : model.type === 'video' ? ' A test only checks the server and the key. It makes no video.' : ''}` : `Not known yet whether ${untested.map(name).join(', ')} can call tools or reason.`}</span>
-        <Button busy={busy} onClick={() => run(() => Promise.all(untested.map((m) => call<{ works: boolean; problem?: string }>('POST', `/members/${m.id}/test`))).then((l) => { const bad = l.find((r) => !r.works); if (bad) throw new Error(bad.problem); }))}>{untested.length === 1 ? 'Test it' : 'Test them'}</Button></p>}
+        <Button busy={busy} onClick={async () => { await run(() => Promise.all(untested.map((m) => call<{ works: boolean; problem?: string }>('POST', `/members/${m.id}/test`))).then((l) => { const bad = l.find((r) => !r.works); if (bad) throw new Error(bad.problem); })); void qc.invalidateQueries({ queryKey: ['offers'] }); }}>{untested.length === 1 ? 'Test it' : 'Test them'}</Button></p>}
       {model.members.map((m) => <SmallWindow key={m.id} member={m} />)}
       <Problem>{error}</Problem>
-      <div className="scroll"><table className="caps">
-        <thead><tr><th scope="col">Capability</th><th scope="col" className={leave.length ? 'told trial' : 'told'}>{leave.length ? 'Would advertise' : 'Advertised'}</th>
-          {model.members.map((m) => {
-            const e = state.endpoints.find((x) => x.id === m.endpoint_id);
-            return <th scope="col" key={m.id}><label className="pick"><input type="checkbox" checked={!leave.includes(m.id)} onChange={(ev) => setOut(ev.target.checked ? leave.filter((x) => x !== m.id) : [...leave, m.id])} /><Runner endpoint={e} dim={leave.includes(m.id)} /></label></th>;
-          })}</tr></thead>
-        <tbody>{rows.map((f) => {
-          const value = view.values[f.key], before = now.values[f.key];
-          const changed = leave.length > 0 && JSON.stringify(value) !== JSON.stringify(before);
-          const head = all && f.group !== group ? (group = f.group) : '';
-          return [
-            head && <tr key={'g' + head} className="group"><th scope="rowgroup" colSpan={2 + model.members.length}>{head}</th></tr>,
-            <tr key={f.key}>
-              <th scope="row">{labelOf(info, f)}</th>
-              <td className={changed ? 'told changed' : 'told'}>{value === undefined ? <span className="faint">not advertised</span> : show(f, value)}{changed && <span className="sub">now {before === undefined ? 'not advertised' : show(f, before)}</span>}</td>
-              {model.members.map((m) => {
-                const x = facts.get(m.id)![f.key], limits = model.members.length > 1 && !leave.includes(m.id) && view.limited_by[f.key]?.includes(name(m));
-                return <td key={m.id} className={leave.includes(m.id) ? 'faint' : ''} title={x && `From ${sources[x.source]}`}>{x ? show(f, x.v) : <span className="faint">unknown</span>}{limits && <Icon name="limit" label="sets the limit" />}</td>;
-              })}
-            </tr>,
-          ];
-        })}</tbody>
-      </table></div>
+      <Specs type={model.type} all={all} advertised={{ values: view.values, now: now.values, trial: leave.length > 0 }} columns={model.members.map((m) => {
+        const left = leave.includes(m.id);
+        return {
+          key: m.id, facts: facts.get(m.id)!, faint: left,
+          head: <label className="pick"><input type="checkbox" checked={!left} onChange={(ev) => setOut(ev.target.checked ? leave.filter((x) => x !== m.id) : [...leave, m.id])} /><Runner endpoint={state.endpoints.find((x) => x.id === m.endpoint_id)} dim={left} /></label>,
+          limits: (k) => model.members.length > 1 && !left && !!view.limited_by[k]?.includes(name(m)),
+        };
+      })} />
       <p className="hint key"><Icon name="limit" /> This member sets the limit.</p>
     </section>
   );
@@ -280,12 +276,13 @@ const roomy = 16_384;
 /** Says so when a server gives a model less room than most agents need. */
 function SmallWindow({ member }: { member: Member }) {
   const { state } = useShared();
+  const qc = useQueryClient();
   const { busy, error, run } = useAction();
   const e = state.endpoints.find((x) => x.id === member.endpoint_id), window = member.reported?.context_window?.v;
   if (!e || !raise[e.kind] || typeof window !== 'number' || window >= roomy) return null;
   return (
     <div className="ask"><span className="note"><Icon name="limit" /><span>{e.name} gives this model room for only {num(window)} tokens, which most agents fill quickly. {raise[e.kind]}</span></span>
-      <Button busy={busy} onClick={() => run(() => call('POST', `/endpoints/${e.id}/refresh`))}>Check again</Button><Problem>{error}</Problem></div>
+      <Button busy={busy} onClick={async () => { await run(() => call('POST', `/endpoints/${e.id}/refresh`)); void qc.invalidateQueries({ queryKey: ['offers', e.id] }); }}>Check again</Button><Problem>{error}</Problem></div>
   );
 }
 
@@ -315,7 +312,7 @@ function AddMember({ model, onClose }: { model: Model; onClose: () => void }) {
       <form onSubmit={submit}><div className="body">
         <p>Choose the same model at another endpoint. {model.type ? 'Requests' : 'Conversations'} can then move there when a member fails.</p>
         {able.length ? <><EndpointChoice only={able} value={ep} onChange={(v) => { setEp(v); setPick(''); }} />
-          <Offers key={ep} endpoint={ep} type={model.type} chosen={pick} onChoose={setPick} /></> : <p className="hint">None of your endpoints can do this. Add one that can first.</p>}
+          <Offers key={ep} endpoint={ep} type={model.type} chosen={(m) => m === pick} onChoose={setPick} /></> : <p className="hint">None of your endpoints can do this. Add one that can first.</p>}
         <Problem>{error}</Problem>
       </div><footer><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={busy}>Add member</Button></footer></form>
     </Dialog>
@@ -364,7 +361,7 @@ function MemberSettings({ model, member, onClose }: { model: Model; member: Memb
     <Dialog wide title={<Runner endpoint={e} sub={<span className="mono">{member.model}</span>} />} onClose={onClose}>
       <div className="body">
         <div className="bar"><Condition s={s} detail={!result || result.works} />
-          {isPlan(e) ? <span className="hint">Only Claude Code can test a plan. Send something from it, and the result shows here.</span> : <Button busy={test.busy} onClick={async () => setResult(await test.run(() => call('POST', `/members/${member.id}/test`)))}>{test.busy ? 'Testing, up to a minute' : 'Test it now'}</Button>}</div>
+          {isPlan(e) ? <span className="hint">Only Claude Code can test a plan. Send something from it, and the result shows here.</span> : <Button busy={test.busy} onClick={async () => { setResult(await test.run(() => call('POST', `/members/${member.id}/test`))); void qc.invalidateQueries({ queryKey: ['offers', member.endpoint_id] }); }}>{test.busy ? 'Testing, up to a minute' : 'Test it now'}</Button>}</div>
         <Problem>{test.error || (result && !result.works && result.problem)}</Problem>
         {result?.works && <ul className="tests" aria-label="Test results">{result.tests.map((t) => <li key={t.name} className={t.result}><Icon name={t.result === 'yes' ? 'check' : t.result === 'no' ? 'stop' : 'look'} /><span>{t.name}: {testNames[t.result]}{t.detail && <span className="sub">{t.detail}</span>}</span></li>)}</ul>}
         {settings.length > 0 && <p className="hint">Settings it does not accept, which the router leaves out: <span className="mono">{settings.join(', ')}</span></p>}

@@ -86,7 +86,7 @@ test('an embedding model leaves out a member with other vectors', async ({ page,
 });
 
 test('each type shows what counts for it', async ({ page, rig }) => {
-  const { ask } = await others(rig);
+  const { eps, ask } = await others(rig);
   const audio = new FormData();
   audio.set('model', 'listener');
   audio.set('file', new Blob([wav()], { type: 'audio/wav' }), 'a.wav');
@@ -114,6 +114,14 @@ test('each type shows what counts for it', async ({ page, rig }) => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${id} scrolls sideways`).toBe(true);
       await shot(page, `others-${id}-${size}-${scheme}`);
     }
+    await page.goto(`${rig.admin}/endpoints/${eps[0]}`); // one table for each type
+    for (const [i, title] of ['Reranking', 'Speech to text', 'Text to speech', 'Images'].entries()) {
+      await expect(page.locator('main h3').nth(i)).toHaveText(title);
+      await expect(page.locator('table.caps').nth(i)).toContainText(Object.values(fields)[i]!);
+      await expect(page.locator('table.caps').nth(i).locator('thead th')).toHaveCount(2);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the endpoint scrolls sideways').toBe(true);
+    await shot(page, `others-endpoint-${size}-${scheme}`);
     await page.goto(`${rig.admin}/traffic`);
     await expect(page.locator('table.requests')).toBeVisible();
     await shot(page, `others-traffic-${size}-${scheme}`);

@@ -54,6 +54,9 @@ anything else that is OpenAI-compatible.
 
 ## Good to know
 
+- **Endpoints** is where you add providers and see what their models can do, side by
+  side. **Models** shows the same for the members of each logical model, and is where
+  you group them.
 - **One key can serve any number of agents.** Revoking it stops them all at once.
 - **Agents are told only what every member can do.** The smallest context window
   counts. Override any value on the model's page.

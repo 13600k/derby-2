@@ -1,10 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
-import { call, enc, isPlan, useAction, typesFor, type Detected, type Endpoint, type Format, type Service, type State, type Type } from '../api';
+import { useRef, useState, type FormEvent } from 'react';
+import { call, enc, foundOut, isPlan, useAction, type Detected, type Endpoint, type Format, type Member, type Model, type Offer, type Service, type State, type Type } from '../api';
 import { count, formats, num, services, size } from '../format';
 import { worst } from './overview';
-import { NewModel, Offers, newMember } from './models';
-import { A, Button, Check, Condition, Confirm, Dialog, Empty, Input, Page, Problem, Runner, Select, go, useShared } from '../ui';
+import { Specs, fieldsOf } from '../specs';
+import { Offers, same, useOffers } from './models';
+import { A, Button, Check, Condition, Confirm, Dialog, Empty, Icon, Input, Page, Problem, Runner, Select, go, useShared } from '../ui';
 
 const listing = new Intl.ListFormat('en');
 /** The APIs of an endpoint, by name. */
@@ -16,7 +17,7 @@ export function Endpoints({ add }: { add: boolean }) {
   const [adding, setAdding] = useState(add);
   const kind = (id: string) => state.kinds.find((k) => k.id === id)?.name ?? id;
   return (
-    <Page title="Endpoints" intro="The providers and servers that answer for your models." actions={<Button kind="main" onClick={() => setAdding(true)}>Add endpoint</Button>}>
+    <Page title="Endpoints" intro="The providers and servers your real models come from. Add new ones here, and open one to see what its models can do." actions={<Button kind="main" onClick={() => setAdding(true)}>Add endpoint</Button>}>
       {adding && <AddEndpoint onClose={() => setAdding(false)} />}
       {!state.endpoints.length ? <Empty title="No endpoints yet"><p>Add a provider key or the address of your own server.</p></Empty> : (
         <div className="scroll"><table>
@@ -103,7 +104,7 @@ export function EndpointPage({ id }: { id: string }) {
   const { state } = useShared();
   const qc = useQueryClient();
   const { busy, error, run } = useAction();
-  const [dialog, setDialog] = useState<'' | 'edit' | 'delete' | 'use'>(''), [pick, setPick] = useState<[string, Type?]>(['']);
+  const [dialog, setDialog] = useState<'' | 'edit' | 'delete'>('');
   const e = state.endpoints.find((x) => x.id === id);
   if (!e) return <Page title="No such endpoint"><p><A to="/endpoints">See all endpoints</A></p></Page>;
   const s = worst(state, id);
@@ -122,20 +123,50 @@ export function EndpointPage({ id }: { id: string }) {
       </dl>
       <section>
         <h2>In use</h2>
-        {!members.length ? <p className="hint">No model uses this endpoint yet. Pick one below.</p> : (
+        {!members.length ? <p className="hint">No logical model uses this endpoint yet. {state.models.length ? <>Add it to one on the <A to="/models">Models page</A>.</> : <>Make one on the <A to="/models?add">Models page</A>.</>}</p> : (
           <div className="scroll"><table><thead><tr><th>Model</th><th>Its name here</th><th>Condition</th><th className="r">Running</th></tr></thead>
             <tbody>{members.map(({ m, x }) => <tr key={x.id}><td><A to={`/models/${enc(m.id)}`} className="title">{m.id}</A></td><td className="mono">{x.model}</td><td><Condition s={state.status[x.id]} /></td><td className="r">{num(state.status[x.id]?.active ?? 0)}</td></tr>)}</tbody></table></div>
         )}
       </section>
-      <section>
-        <h2>What it offers</h2>
-        <Offers endpoint={id} chosen={pick[0]} onChoose={(v, t) => { setPick([v, t]); setDialog('use'); }} />
-      </section>
-      {dialog === 'use' && <Use endpoint={id} offer={pick[0]} type={pick[1]} onClose={() => { setDialog(''); setPick(['']); }} />}
+      <Offered endpoint={id} members={members} />
       {dialog === 'edit' && <EditEndpoint e={e} onClose={() => setDialog('')} onDelete={() => setDialog('delete')} onSaved={() => { void qc.invalidateQueries({ queryKey: ['offers', id] }); setDialog(''); }} />}
       {dialog === 'delete' && <Confirm title={`Delete ${e.name}?`} action="Delete endpoint" busy={busy} error={error} onClose={() => setDialog('')} onConfirm={async () => { if (await run(() => call('DELETE', `/endpoints/${id}`))) go('/endpoints'); }}>
         <p>{members.length ? `It is removed from ${members.map((x) => x.m.id).join(', ')}${isPlan(e) ? '' : ', and its key is erased'}.` : isPlan(e) ? 'No model uses it.' : 'Its key is erased.'}</p></Confirm>}
     </Page>
+  );
+}
+
+/** What its models can do, side by side. It begins with the ones in use, or with all if they are few. */
+function Offered({ endpoint, members }: { endpoint: string; members: { m: Model; x: Member }[] }) {
+  const { state } = useShared();
+  const section = useRef<HTMLElement>(null);
+  const [picked, setPicked] = useState<Pick<Offer, 'id' | 'type'>[]>(), [all, setAll] = useState(false);
+  const used = [...new Map(members.map(({ m, x }): [string, Offer] => [m.type + ' ' + x.model, { id: x.model, name: '', type: m.type, reported: x.reported, rejects: x.rejects, facts: foundOut(x) }])).values()];
+  const { offers } = useOffers(endpoint, used);
+  const start = used.length ? used : offers.length <= 4 ? offers : [];
+  const shown = (picked ?? start).flatMap((p) => offers.find((o) => same(o, p)) ?? []);
+  const toggle = (id: string, type: Type = '') => { const it = { id, type }; setPicked(shown.some((o) => same(o, it)) ? shown.filter((o) => !same(o, it)) : [...shown, it]); };
+  const blank = shown.filter((o) => !Object.keys(o.facts).length);
+  // Types have different fields. Language models have no rows until something is known about one.
+  const tables = state.types.map((t) => ({ t, list: shown.filter((o) => o.type === t.id) })).filter(({ t, list }) => list.some((o) => t.id || !blank.includes(o)));
+  const corrected = [...new Set(members.filter(({ m, x }) => Object.keys(x.override ?? {}).length > 0 && shown.some((o) => same(o, { id: x.model, type: m.type }))).map(({ m }) => m.id))];
+  return (
+    <section ref={section} tabIndex={-1} aria-labelledby="offered">
+      <div className="heading"><h2 id="offered">What it offers</h2>{tables.some(({ t }) => !t.id) && <Button kind="quiet" onClick={() => setAll(!all)}>{all ? 'Show the main ones' : `Show all ${fieldsOf(state, '').length}`}</Button>}</div>
+      <p className="hint">Choose models to compare what they can do.</p>
+      <Offers endpoint={endpoint} used={used} chosen={(id, type = '') => shown.some((o) => same(o, { id, type }))} onChoose={toggle} />
+      {tables.map(({ t, list }) => (
+        <div key={t.id} className="specs">
+          {tables.length > 1 && <h3>{t.name}</h3>}
+          <Specs type={t.id} all={all} columns={list.map((o) => ({
+            key: o.id, facts: o.facts,
+            head: <span className="column"><span className="mono">{o.id}</span><Button kind="quiet" className="only" aria-label={`Remove ${o.id} from the table`} onClick={() => { section.current?.focus({ preventScroll: true }); toggle(o.id, o.type); }}><Icon name="close" /></Button></span>,
+          }))} />
+        </div>
+      ))}
+      {blank.length > 0 && <p className="hint">Nothing is known yet about {listing.format(blank.map((o) => o.id))}. To find out, test {blank.length === 1 ? 'it as a member' : 'them as members'} of a logical model.</p>}
+      {corrected.length > 0 && <p className="hint">Values you corrected in {corrected.map((id, i) => <span key={id}>{i > 0 && (i === corrected.length - 1 ? ' and ' : ', ')}<A to={`/models/${enc(id)}`}>{id}</A></span>)} count only there, so they don’t show here.</p>}
+    </section>
   );
 }
 
@@ -152,29 +183,6 @@ function Shared({ e }: { e: Endpoint }) {
       {use && use.kinds > 1 && <span className="sub">Its servers differ in model file, quantization or version. Caches only move between equal ones.</span>}
       {use && use.files > 0 && <span className="sub">{count(use.files, 'saved conversation')}, {size(use.bytes)} of {num(state.settings.cache_gb || 10)} GB</span>}
       {e.save_every_turn && <span className="sub">Saved after every turn</span>}</>
-  );
-}
-
-function Use({ endpoint, offer, type, onClose }: { endpoint: string; offer: string; type?: Type; onClose: () => void }) {
-  const { state } = useShared();
-  const { busy, error, run } = useAction();
-  const can = typesFor(state, state.endpoints.find((e) => e.id === endpoint));
-  const fit = state.models.filter((m) => (type === undefined ? can.some((t) => t.id === m.type) : m.type === type));
-  const [to, setTo] = useState(fit[0]?.id ?? ''), [fresh, setFresh] = useState(!fit.length);
-  if (fresh) return <NewModel onClose={onClose} endpoint={endpoint} offer={offer} guess={type} />;
-  const add = async (e: FormEvent) => {
-    e.preventDefault();
-    const m = state.models.find((x) => x.id === to)!;
-    if (await run(() => call('PUT', `/models/${enc(to)}`, { ...m, members: [...m.members, newMember(endpoint, offer)] }))) go(`/models/${enc(to)}`);
-  };
-  return (
-    <Dialog title={<>Use <span className="mono">{offer}</span></>} onClose={onClose}>
-      <form onSubmit={add}><div className="body">
-        <Select label="Add it to" value={to} onChange={setTo} options={fit.map((m) => [m.id, m.id])} hint="Only group endpoints that serve the same model." />
-        <p><Button kind="quiet" onClick={() => setFresh(true)}>Make a new model instead</Button></p>
-        <Problem>{error}</Problem>
-      </div><footer><Button onClick={onClose}>Cancel</Button><Button kind="main" type="submit" busy={busy}>Add member</Button></footer></form>
-    </Dialog>
   );
 }
 

@@ -79,6 +79,8 @@ export type Session = {
 };
 export type Bucket = { at: string; requests: number; failed: number; moved: number; input: number; cache_read: number; output: number; cost: number };
 export type Found = { id: string; name: string; type: Type; reported: Facts; rejects: string[] };
+/** A model of an endpoint, with everything that is known about it. */
+export type Offer = Found & { facts: Facts };
 export type Detected = { kind: string; base_url: string; auth: string; formats: Format[]; services: Service[]; models: Found[] };
 export type Test = { name: string; result: 'yes' | 'no' | 'unclear'; detail: string };
 
@@ -164,6 +166,8 @@ export function useChanges<T extends object>(saved: T | undefined, send: (v: T) 
 const layers = ['catalog', 'reported', 'tested', 'override'] as const;
 /** What is known about a member, the strongest source winning. */
 export const known = (m: Member): Facts => Object.assign({}, ...layers.map((l) => m[l] ?? {}));
+/** What was found out about a member's model, without the values someone corrected for its logical model. */
+export const foundOut = (m: Member): Facts => known({ ...m, override: {} });
 export const typeOf = (s: State, t: Type) => s.types.find((x) => x.id === t) ?? s.types[0]!;
 /** What a type calls a field. */
 export const labelOf = (t: TypeInfo, f: Field) => t.labels?.[f.key] ?? f.label;

@@ -205,6 +205,13 @@ summary { cursor: pointer; color: var(--accent); font-weight: 560; font-size: 14
 .caps .group + tr > * { border-top: 0; }
 .pick { display: flex; gap: 9px; align-items: center; cursor: pointer; }
 .pick input { margin: 0; }
+.column { display: flex; gap: 4px; align-items: center; color: var(--ink); font-size: 14px; }
+.column .mono { white-space: normal; min-width: 15ch; max-width: 32ch; }
+.column .button { min-height: 28px; padding: 3px 5px; }
+.specs { margin-top: 18px; }
+.specs > h3 { margin-bottom: 8px; }
+.offers ~ .hint { margin: 10px 0 0; }
+section:focus { outline: none; }
 section > .hint { margin-bottom: 10px; }
 .ask.below { margin: 12px 0 0; justify-content: space-between; }
 .ask.below .hint { flex: 1 1 340px; max-width: 90ch; }
@@ -263,6 +270,13 @@ dialog::backdrop { background: #0a1a16a6; }
 .picks button[aria-pressed='true'] { background: var(--accent); color: var(--on-accent); }
 .picks button[aria-pressed='true'] .faint { color: inherit; }
 .picks button:focus-visible { outline-offset: -2px; }
+.several button { justify-content: flex-start; }
+.several button > :nth-child(3) { margin-left: auto; white-space: nowrap; }
+.several .icon { margin: 2px -4px 0 0; color: var(--accent); visibility: hidden; }
+.several button[aria-pressed='true'] { background: none; color: inherit; font-weight: 640; }
+.several button[aria-pressed='true']:hover { background: var(--raised); }
+.several button[aria-pressed='true'] .icon { visibility: visible; }
+.several button[aria-pressed='true'] .faint { color: var(--soft); font-weight: 400; }
 .tests { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 6px 18px; }
 .tests li { display: flex; gap: 8px; }
 .tests .icon { margin-top: 2px; }

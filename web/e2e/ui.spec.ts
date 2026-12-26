@@ -18,15 +18,26 @@ test('from first start to an answered request', async ({ page, rig }) => {
   await page.getByRole('button', { name: 'Add endpoint' }).last().click();
 
   await expect(page.getByRole('heading', { name: 'Test box' })).toBeVisible();
-  await page.getByRole('button', { name: /^ok/ }).click();
-  await page.getByLabel('Name your agents will use').fill('team/coder');
-  await page.getByRole('button', { name: 'Make model' }).click();
+  await expect(page.locator('table.caps thead th')).toHaveText(['Capability', 'ok', 'tool']);
+  await expect(page.getByRole('row', { name: 'Replies that follow a schema' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Models page' }).click();
+  await expect(page.locator('.intro')).toContainText('These are the logical models that derby-2 serves.');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Name your agents will use').fill('team/coder');
+  await dialog.getByRole('button', { name: /^ok/ }).click();
+  await dialog.getByRole('button', { name: 'Make model' }).click();
   await expect(page.getByRole('heading', { name: 'team/coder' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Settings for Test box' }).click();
   await page.getByRole('button', { name: 'Test it now' }).click();
   await expect(page.getByRole('list', { name: 'Test results' })).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: 'Close' }).click();
+
+  // What the test found shows on the endpoint's page too, without a reload.
+  await page.getByRole('link', { name: 'Endpoints' }).click();
+  await page.getByRole('link', { name: /Test box/ }).click();
+  await expect(page.locator('table.caps thead th')).toHaveText(['Capability', 'ok']);
+  await expect(page.getByRole('row', { name: 'Replies that follow a schema' })).toContainText('no');
 
   await page.getByRole('link', { name: 'API keys' }).click();
   await page.getByRole('button', { name: 'Create key' }).click();
@@ -85,6 +96,76 @@ test('a model page answers who serves and what is promised', async ({ page, rig 
   await expect(row('GPU box').first()).toContainText('0 of 4');
 });
 
+test('an endpoint shows what its models can do, side by side', async ({ page, rig }) => {
+  const { eps } = await populate(rig);
+  await signIn(page, rig);
+  await page.goto(`${rig.admin}/endpoints/${eps[2]}`);
+  const table = page.locator('table.caps'), heads = table.locator('thead th'), list = page.getByRole('group', { name: 'Models' });
+  const pick = (name: string) => list.getByRole('button', { name });
+  await expect(heads).toHaveText(['Capability', 'qwen', 'mini']); // the ones in use, though the server doesn't list them
+  await expect(pick('qwen')).toHaveAttribute('aria-pressed', 'true');
+  await expect(pick('tool')).toHaveAttribute('aria-pressed', 'false');
+  await expect(table.getByRole('row', { name: 'Prompt caching' })).toContainText('yes');
+
+  // Someone's own values belong to a logical model, not to the endpoint.
+  await expect(table).not.toContainText('131,072');
+  await expect(page.getByText('Values you corrected in coder and small')).toBeVisible();
+
+  // Picking a model only shows it. It is added to a logical model over there.
+  await pick('tool').click();
+  await expect(heads).toHaveText(['Capability', 'qwen', 'mini', 'tool']);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Remove mini from the table' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(heads).toHaveText(['Capability', 'qwen', 'tool']);
+  await expect(pick('mini')).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => document.activeElement !== document.body), 'the keyboard is thrown back to the top').toBe(true);
+  await pick('qwen').click();
+  await expect(heads).toHaveText(['Capability', 'tool']);
+  await expect(page.getByText('Values you corrected')).toHaveCount(0);
+
+  await expect(table).not.toContainText('Accepted settings');
+  await page.getByRole('button', { name: 'Show all 24' }).click();
+  await expect(table.getByRole('row', { name: 'Accepted settings' })).toContainText('temperature');
+  await expect(table.getByRole('row', { name: 'Knowledge cutoff' })).toContainText('unknown');
+  await page.getByRole('button', { name: 'Show the main ones' }).click();
+  await expect(table).not.toContainText('Accepted settings');
+});
+
+test('an endpoint may have one name for two models', async ({ page, rig }) => {
+  const { eps } = await populate(rig);
+  await signIn(page, rig);
+  await page.goto(`${rig.admin}/endpoints/${eps[1]}`); // like OpenRouter, it has a list of its own for videos
+  await expect(page.getByText('Nothing is known yet about sonnet. To find out, test it as a member of a logical model.')).toBeVisible();
+  await expect(page.locator('table.caps')).toHaveCount(0);
+  const list = page.getByRole('group', { name: 'Models' });
+  await list.getByRole('button', { name: /^tool.*Video/ }).click();
+  await expect(list.locator('[aria-pressed=true]')).toHaveText(['toolVideo', 'sonnet']);
+  await expect(page.locator('table.caps')).toHaveCount(1);
+  await expect(page.getByRole('row', { name: /^Continues videos/ })).toBeVisible();
+  await page.getByLabel('Its models').fill('nothing like it');
+  await expect(page.getByText('It has no model with that name.')).toBeVisible();
+});
+
+test('an endpoint that is gone still shows the models in use', async ({ page, rig }) => {
+  const long = 'some-maker/a-model-with-quite-a-long-name-preview:extended';
+  await rig.api('POST', '/setup', { code: rig.code, password });
+  const { id } = await rig.api<{ id: string }>('POST', '/endpoints', { name: 'Old box', kind: 'llamacpp', base_url: 'http://127.0.0.1:1/v1', formats: ['chat'], auth: 'none', enabled: true });
+  await rig.api('POST', '/models', { id: 'coder', placement: 'order', stickiness: 'cache', members: [{ endpoint_id: id, model: long, enabled: true }] });
+  await signIn(page, rig);
+  await page.goto(`${rig.admin}/endpoints/${id}`);
+  await expect(page.getByText('The endpoint did not list its models')).toBeVisible();
+  await expect(page.getByText('type the exact name')).toHaveCount(0);
+  await expect(page.locator('table.caps thead th')).toHaveText(['Capability', long]);
+  await expect(page.locator('table.caps').getByRole('row', { name: 'Prompt caching' })).toContainText('yes');
+
+  await page.setViewportSize({ width: 390, height: 844 }); // a long name must not push its button off a phone
+  const remove = page.getByRole('button', { name: `Remove ${long} from the table` });
+  expect(await page.locator('.scroll:has(.caps)').evaluate((s) => s.scrollWidth <= s.clientWidth + 1), 'one column is wider than a phone').toBe(true);
+  await remove.click();
+  await expect(page.locator('table.caps')).toHaveCount(0);
+});
+
 const pages: [string, string][] = [['overview', '/'], ['models', '/models'], ['model', '/models/coder'], ['endpoints', '/endpoints'], ['traffic', '/traffic'], ['conversations', '/traffic?view=sessions'], ['guards', '/guards'], ['keys', '/keys'], ['settings', '/settings']];
 
 for (const [size, width] of [['wide', 1440], ['phone', 390]] as const) for (const scheme of ['light', 'dark'] as const) {
@@ -141,8 +222,9 @@ test('a Claude plan is set up without a key', async ({ page, rig }) => {
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Claude plan');
   await expect(page.locator('dl.facts')).toContainText('Claude Code’s own login');
 
-  await page.getByLabel('The endpoint’s model').fill('claude-sonnet-5-6');
-  await page.getByRole('button', { name: /claude-sonnet-5-6/ }).first().click();
+  await page.goto(`${rig.admin}/models?add`);
+  await dialog.getByLabel('The endpoint’s model').fill('claude-sonnet-5-6');
+  await dialog.getByRole('button', { name: /claude-sonnet-5-6/ }).first().click();
   await expect(dialog.getByLabel('Name your agents will use')).toHaveValue('claude-sonnet-5-6');
   await page.screenshot({ path: shot('plan-model') });
   await dialog.getByRole('button', { name: 'Make model' }).click();

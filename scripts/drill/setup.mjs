@@ -34,11 +34,15 @@ for (const [i, n] of ['a', 'b', 'c'].entries()) {
   say(await p.getByText(/^Found/).textContent());
   await p.getByLabel('Name').fill(`llama ${n.toUpperCase()}`);
   await p.locator('dialog').getByRole('button', { name: 'Add endpoint' }).click();
-  await p.locator('.picks button').first().click();
-  if (i === 0) {
-    await p.getByLabel('Name your agents will use').fill('local');
-    await p.getByRole('button', { name: 'Make model' }).click();
-  } else await p.locator('dialog').getByRole('button', { name: 'Add member' }).click();
+  await p.getByRole('heading', { name: `llama ${n.toUpperCase()}`, level: 1 }).waitFor();
+  await p.goto(base + (i === 0 ? '/models?add' : '/models/local'));
+  if (i > 0) await p.getByRole('button', { name: 'Add member' }).click();
+  const d = p.locator('dialog');
+  await d.getByLabel('Endpoint', { exact: true }).selectOption({ label: `llama ${n.toUpperCase()}` });
+  await d.locator('.picks button').first().click();
+  if (i === 0) await d.getByLabel('Name your agents will use').fill('local');
+  await d.getByRole('button', { name: i === 0 ? 'Make model' : 'Add member' }).click();
+  await d.waitFor({ state: 'detached' });
   await p.getByRole('heading', { name: 'local' }).waitFor();
 }
 await p.waitForTimeout(500);
