@@ -178,6 +178,10 @@ func TestFactsOfAModelThatIsUnloaded(t *testing.T) {
 	if err := g.s.Catalog.Refresh(t.Context()); err != nil || !known() || b.window() != 8192 {
 		t.Errorf("%v, after it was unloaded: %+v", err, b.member())
 	}
+	offer := g.must("GET", "/api/endpoints/"+b.id+"/models", nil)["models"].([]any)[0].(map[string]any)
+	if f, _ := offer["facts"].(map[string]any); f["tools"] == nil || f["context_window"] == nil || f["context_window"].(map[string]any)["v"] != 8192.0 {
+		t.Errorf("the endpoint's page forgot what it said: %v", offer)
+	}
 	if g.must("POST", "/api/endpoints/"+b.id+"/refresh", nil); known() || b.window() != 8192 {
 		t.Errorf("after someone changed it: %+v", b.member())
 	}

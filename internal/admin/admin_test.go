@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -386,6 +387,72 @@ func TestWindowOfAnUnloadedModel(t *testing.T) {
 	}
 }
 
+// An endpoint's page shows what is known about its models, whether or not one is
+// in use yet.
+func TestFactsOfWhatAnEndpointOffers(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	endpoint, member, _ := g.setUp()
+	if out := g.must("POST", "/api/members/"+member+"/test", obj{}); out["works"] != true {
+		t.Fatalf("%v", out)
+	}
+	// A second member with the same model has not been tested itself.
+	g.must("POST", "/api/models", obj{"id": "before", "placement": "order", "stickiness": "cache", "members": []obj{{"endpoint_id": endpoint, "model": "tool", "enabled": true}}})
+	if err := g.s.Store.Update("t", "x", "", func(e *store.Edit) error {
+		e.Endpoints[0].Kind = "openai"
+		slices.Reverse(e.Models)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := &caps.Directory{Providers: map[string]map[string]caps.Set{"openai": {"ok": {}, "tool": {}}}}
+	dir.Providers["openai"]["ok"].Put("context_window", 555, caps.Catalog)
+	dir.Providers["openai"]["tool"].Put("context_window", 777, caps.Catalog)
+	g.s.Catalog.dir.Store(dir)
+
+	before := g.s.Store.Snapshot()
+	facts := map[string]map[string]any{}
+	for _, m := range g.must("GET", "/api/endpoints/"+endpoint+"/models", nil)["models"].([]any) {
+		m := m.(map[string]any)
+		facts[m["id"].(string)], _ = m["facts"].(map[string]any)
+	}
+	for _, c := range []struct {
+		model, field string
+		want         any
+		source       string
+	}{
+		{"ok", "context_window", 555.0, "catalog"},   // nobody uses it
+		{"tool", "context_window", 777.0, "catalog"}, // not the 5,000 that someone entered for one logical model
+		{"tool", "tools", true, "tested"},
+	} {
+		if f, _ := facts[c.model][c.field].(map[string]any); f["v"] != c.want || f["source"] != c.source {
+			t.Errorf("%s of %s: %v, not %v from %s", c.field, c.model, f, c.want, c.source)
+		}
+	}
+	if g.s.Store.Snapshot() != before {
+		t.Error("looking changed the settings")
+	}
+}
+
+// OpenRouter has a list of its own for video models, so a name can come twice.
+func TestOffersWithOneNameAndTwoUses(t *testing.T) {
+	t.Parallel()
+	c, e := &Catalog{}, &store.Endpoint{ID: "e", Kind: "openrouter"}
+	member := store.Member{EndpointID: "e", Model: "both", Tested: caps.Set{}}
+	member.Tested.Put("tools", true, caps.Tested)
+	picture := store.Member{EndpointID: "e", Model: "odd-name"}
+	cfg := &store.Config{Models: []store.LogicalModel{{ID: "a", Members: []store.Member{member}}, {ID: "b", Type: caps.Image, Members: []store.Member{picture}}}}
+	got := c.Offers(cfg, e, []upstream.Found{{ID: "both", Type: caps.Video}, {ID: "both"}, {ID: "odd-name"}})
+	for i, want := range []struct {
+		typ   caps.Type
+		tools bool
+	}{{caps.Video, false}, {caps.Language, true}, {caps.Image, false}} { // someone knew better than the guess for the last
+		if _, tools := got[i].Facts["tools"]; got[i].Type != want.typ || tools != want.tools {
+			t.Errorf("%s: %q, %v", got[i].ID, got[i].Type, got[i].Facts)
+		}
+	}
+}
+
 func TestClaudePlan(t *testing.T) {
 	g := newRig(t)
 	g.signIn()
@@ -402,6 +469,9 @@ func TestClaudePlan(t *testing.T) {
 	list := g.must("GET", "/api/endpoints/"+id+"/models", nil)["models"].([]any)
 	if len(list) != 2 || list[0].(map[string]any)["id"] != "claude-a" {
 		t.Fatalf("%v", list)
+	}
+	if f, _ := list[0].(map[string]any)["facts"].(map[string]any); f == nil || f["context_window"].(map[string]any)["v"] != 200000.0 {
+		t.Errorf("%v", list[0])
 	}
 	g.must("POST", "/api/models", map[string]any{"id": "claude-a", "placement": "order", "stickiness": "cache", "members": []any{map[string]any{"endpoint_id": id, "model": "claude-a", "enabled": true}}})
 	m := g.s.Store.Snapshot().Models[0].Members[0]

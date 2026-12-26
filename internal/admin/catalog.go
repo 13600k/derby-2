@@ -106,6 +106,40 @@ func (c *Catalog) Known(kind string) []upstream.Found {
 	return out
 }
 
+// offer is a model of an endpoint, with everything that is known about it.
+type offer struct {
+	upstream.Found
+	Facts caps.Set `json:"facts"`
+}
+
+// Offers adds what is known to what an endpoint said about its models. What the
+// members that use a model have learned counts too, but not what someone corrected
+// on one of them, because that is only meant for its logical model. A member also
+// tells a model's type better than its name does, unless the name comes twice.
+func (c *Catalog) Offers(cfg *store.Config, e *store.Endpoint, found []upstream.Found) []offer {
+	out, times := make([]offer, len(found)), map[string]int{}
+	for _, f := range found {
+		times[f.ID]++
+	}
+	for i, f := range found {
+		m, used, tested := store.Member{Model: f.ID}, false, caps.Set{}
+		for _, l := range cfg.Models {
+			for _, x := range l.Members {
+				if x.EndpointID != e.ID || x.Model != f.ID || times[f.ID] > 1 && l.Type != f.Type {
+					continue
+				}
+				if !used {
+					m, f.Type, used = x, l.Type, true
+				}
+				maps.Copy(tested, x.Tested) // one added later has none of its own yet
+			}
+		}
+		c.fill(e, &m, f.Type, offered{f.ID: f}, true)
+		out[i] = offer{f, caps.Overlay(m.Catalog, m.Reported, tested)}
+	}
+	return out
+}
+
 // Refresh updates every member's facts and saves them if anything changed.
 func (c *Catalog) Refresh(ctx context.Context) error {
 	cfg := c.Store.Snapshot()

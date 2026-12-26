@@ -454,18 +454,19 @@ func (s *Server) deleteEndpoint(_ http.ResponseWriter, r *http.Request) (any, er
 }
 
 func (s *Server) endpointModels(_ http.ResponseWriter, r *http.Request) (any, error) {
-	e := s.Store.Snapshot().Endpoint(r.PathValue("id"))
+	cfg := s.Store.Snapshot()
+	e := cfg.Endpoint(r.PathValue("id"))
 	if e == nil {
 		return nil, missing
 	}
 	if e.Auth == store.AgentLogin {
-		return obj{"models": s.Catalog.Known(e.Kind)}, nil
+		return obj{"models": s.Catalog.Offers(cfg, e, s.Catalog.Known(e.Kind))}, nil
 	}
 	found, err := s.Client.Models(r.Context(), e, s.Store.Secret(e.ID))
 	if err != nil {
 		return nil, bad("%s.", upper(err.Error()))
 	}
-	return obj{"models": found}, nil
+	return obj{"models": s.Catalog.Offers(cfg, e, found)}, nil
 }
 
 func (s *Server) clear(_ http.ResponseWriter, r *http.Request) (any, error) {
